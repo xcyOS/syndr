@@ -2,13 +2,17 @@
 # syndr-session — launched by display manager (e.g. GDM) instead of bare syndr.
 # Re-execs through a login shell to pick up /etc/profile, ~/.profile and PAM
 # env vars, then runs syndr. On xcyOS and Void (runit) it runs syndr directly
-# inside a D-Bus session. Only when systemd is the running init and the user
+# inside a D-Bus session: the user's own bus when one already listens at
+# $XDG_RUNTIME_DIR/bus (Turnstile's dbus user service), a new one otherwise. Only when systemd is the running init and the user
 # units are installed (make install SYSTEMD=1) does it start syndr as a user
 # service for cgroup isolation and journald logging.
 
 if [ -z "$_SYNDR_WRAPPER" ]; then
     export _SYNDR_WRAPPER=1
-    exec "$SHELL" -l -c "$0 $@"
+    # A bare greeter (greetd's agreety, a console login) may leave SHELL
+    # unset. The script takes no arguments, so none are passed on, and the
+    # quoting keeps a path with spaces whole in sh, bash, zsh and fish alike.
+    exec "${SHELL:-/bin/sh}" -l -c "exec \"$0\""
 fi
 
 # systemd counts only when it is PID 1 (sd_booted's test) and our unit is
@@ -48,8 +52,18 @@ if [ "$has_systemd" -eq 1 ]; then
 else
     # No systemd user manager: run the compositor directly (runit on xcyOS
     # and Void, OpenRC, etc.). The environment is already set up by the
-    # login-shell re-exec above. Without a session bus from the login
-    # manager, start one so portals, notifications and the shell can talk.
+    # login-shell re-exec above. A bus the user already runs (Turnstile's
+    # dbus user service, see /usr/share/examples/turnstile) is the one the
+    # user services talk to: join it instead of starting a second one, but
+    # only when it answers (a dead bus leaves its socket behind).
+    bus="${XDG_RUNTIME_DIR:-/nonexistent}/bus"
+    if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ -S "$bus" ] && hash dbus-send 2>/dev/null &&
+        dbus-send --bus="unix:path=$bus" --print-reply --dest=org.freedesktop.DBus \
+            /org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1; then
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
+    fi
+    # Without a session bus from the login manager, start one so portals,
+    # notifications and the shell can talk.
     if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && hash dbus-run-session 2>/dev/null; then
         exec dbus-run-session syndr --backend udev
     fi

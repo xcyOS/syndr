@@ -307,7 +307,7 @@ Nested sessions don't save or restore [state](docs/session.md#nested-sessions)
 unless you pass `--session-file <path>`.
 
 > [!TIP]
-> On xcyOS and Void (runit), `syndr-session` runs syndr directly inside a D-Bus session and logs go to stderr (the display manager or `xcyos-session` keeps them). On a systemd distro, `make install SYSTEMD=1` installs the user units and the session then runs as `syndr.service`: view logs with `journalctl --user -u syndr.service`.
+> On xcyOS and Void (runit), `syndr-session` runs syndr directly inside a D-Bus session and logs go to stderr (the display manager or `xcyos-session` keeps them). It joins the bus of Turnstile's dbus user service when that one answers at `$XDG_RUNTIME_DIR/bus`, and starts its own otherwise. Seat and power go through elogind (`loginctl poweroff`, `loginctl suspend`), so nothing in the session needs systemd. On a systemd distro, `make install SYSTEMD=1` installs the user units and the session then runs as `syndr.service`: view logs with `journalctl --user -u syndr.service`.
 
 ### Optional runtime dependencies
 

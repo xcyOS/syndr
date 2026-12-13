@@ -9,9 +9,9 @@ FlatButton {
     readonly property var actions: [
         { label: "lock", command: ["swaylock", "-f"] },
         { label: "log out", command: ["syndr", "msg", "action", "quit"] },
-        { label: "suspend", command: ["systemctl", "suspend"] },
-        { label: "reboot", command: ["systemctl", "reboot"] },
-        { label: "power off", command: ["systemctl", "poweroff"] },
+        { label: "suspend", command: ["loginctl", "suspend"] },
+        { label: "reboot", command: ["loginctl", "reboot"] },
+        { label: "power off", command: ["loginctl", "poweroff"] },
     ]
 
     text: "power"
