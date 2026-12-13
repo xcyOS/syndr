@@ -438,6 +438,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tracing::info!("Autostart: {cmd}");
                 state::spawn_command(cmd, &data.config.child_env);
             }
+            // No systemd user manager starts XDG autostart entries under runit
+            // (Void, xcyOS) or OpenRC: syndr does. Nested, the outer session has.
+            let systemd = std::path::Path::new("/run/systemd/system").is_dir();
+            if export_to_session && data.config.xdg_autostart.wanted(systemd) {
+                let env = |k: &str| std::env::var(k).ok();
+                let dirs = syndr::xdg_autostart::dirs(
+                    env("XDG_CONFIG_HOME").as_deref(),
+                    env("HOME").as_deref(),
+                    env("XDG_CONFIG_DIRS").as_deref(),
+                );
+                let in_path = |p: &str| {
+                    std::env::var_os("PATH").is_some_and(|path| {
+                        std::env::split_paths(&path).any(|d| d.join(p).is_file())
+                    })
+                };
+                for e in syndr::xdg_autostart::entries(&dirs, &["syndr"], &in_path) {
+                    let cmd = syndr::xdg_autostart::shell_line(&e.argv);
+                    tracing::info!("XDG autostart {}: {cmd}", e.file);
+                    state::spawn_command(&cmd, &data.config.child_env);
+                }
+            }
             smithay::reexports::calloop::timer::TimeoutAction::Drop
         },
     )?;

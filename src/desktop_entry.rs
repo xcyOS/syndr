@@ -246,6 +246,12 @@ fn default_application_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// An `Exec=` value as an argv (see `parse_exec_line`), for callers outside
+/// this module such as XDG autostart.
+pub fn exec_argv(exec: &str) -> Vec<String> {
+    parse_exec_line(exec)
+}
+
 /// Parse an `Exec=` value into an argv, honoring the desktop-entry spec's
 /// double-quote quoting and dropping the application field codes
 /// (`%f %F %u %U %i %c %k` plus the deprecated ones). `%%` becomes a literal

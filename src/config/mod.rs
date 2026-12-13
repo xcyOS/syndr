@@ -300,6 +300,7 @@ pub struct Config {
     /// Restore each window's last-used keyboard layout when it regains focus.
     pub remember_layout_per_window: bool,
     pub autostart: Vec<String>,
+    pub xdg_autostart: crate::xdg_autostart::XdgAutostart,
     pub cursor_theme: Option<String>,
     pub cursor_size: Option<u32>,
     /// Cursor opacity on non-active outputs (0.0 = hidden, 1.0 = full).
@@ -575,6 +576,14 @@ impl Config {
                 warn_and_collect!("config: unknown mod_key '{other}', using super");
                 ModKey::Super
             }
+        };
+
+        let xdg_autostart = match raw.xdg_autostart.as_deref() {
+            None => crate::xdg_autostart::XdgAutostart::Auto,
+            Some(s) => crate::xdg_autostart::XdgAutostart::parse(s).unwrap_or_else(|| {
+                warn_and_collect!("config: unknown xdg_autostart '{s}', using auto");
+                crate::xdg_autostart::XdgAutostart::Auto
+            }),
         };
 
         let window_placement = match raw.window_placement.as_deref() {
@@ -1314,6 +1323,7 @@ impl Config {
                 .collect(),
             navigation_bookmarks,
             autostart: raw.autostart.unwrap_or_default(),
+            xdg_autostart,
             env: raw.env,
             child_env,
             window_rules,
