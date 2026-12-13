@@ -31,7 +31,10 @@ syndr is one half of the default xcyOS desktop:
 | [login](https://github.com/xcyOS/login) | xcy-login, the greetd login screen |
 | [pkgs](https://github.com/xcyOS/pkgs) | the xbps templates that build all of them for Void |
 
-On xcyOS they come together as the `xcyos-syndr` package. syndr still works on its own with any
+On xcyOS they come together as the `xcyos-syndr` package, which is what the premier ISO edition
+installs (syndr, yarro, xcy-login, with labwc as the fallback session for virtual machines); the
+mainstream edition carries niri, Hyprland and mango instead. xcy-login itself runs inside syndr, with a
+config that turns XDG autostart off at the login screen. syndr still works on its own with any
 `wlr-layer-shell` shell or bar.
 
 ## Features
@@ -211,6 +214,15 @@ Multiple monitors are independent viewports on the same canvas. An outline on ea
 other monitors' viewports are. Cursor crosses between monitors freely; dragged
 windows teleport to the target viewport's canvas position.
 
+Each output picks its preferred mode at the highest refresh rate unless you set one. Per output you can
+set the mode, a fractional scale (rounded to a value that stays pixel-crisp), position, transform,
+variable refresh rate (`vrr = "off" | "on" | "fullscreen"`) and 10-bit colour (`bit_depth = 10`). An
+`[[outputs]]` entry may name the connector (`DP-1`) or the monitor itself (`"make model serial"`, as the
+startup log prints it), so a profile follows the screen to any port. Explicit sync
+(`linux-drm-syncobj-v1`, `[backend] explicit_sync`) is on where the driver supports it, which keeps
+NVIDIA free of the old implicit-sync stutter. See `[[outputs]]` and `[backend]` in
+[docs/config.md](docs/config.md).
+
 <details><summary><b>Multi-monitor bindings</b></summary>
 
 | Input             | Action                         |
@@ -341,6 +353,10 @@ Config file: `~/.config/syndr/config.toml` (respects `XDG_CONFIG_HOME`). Without
 mkdir -p ~/.config/syndr
 cp /usr/share/syndr/config.reference.toml ~/.config/syndr/config.toml   # /usr/local/share after make install
 ```
+
+Settings apps never rewrite your file: they write `~/.config/syndr/settings.toml`, which syndr merges
+over `config.toml` key by key and applies at once (`syndr msg settings get|set|reset`; yarro's
+compositor and screens pages use it). Delete a key there to fall back to your config.
 
 Missing file uses built-in defaults. Partial configs merge with defaults —
 only specify what you want to change. Use `"none"` to unbind a default binding.
