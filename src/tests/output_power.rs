@@ -239,3 +239,27 @@ fn wlr_adaptive_sync_overrides_vrr_only_when_it_changes_something() {
     assert!(f.state().apply_output_config(vec![on]));
     assert_eq!(f.state().output_vrr(&a), VrrMode::On);
 }
+
+#[test]
+fn a_settings_page_lights_a_parked_monitor_even_when_the_config_already_says_on() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let b = f.add_output(2, (2560, 1440)).name();
+    let file = ConfigFile::new("settings");
+    file.load(&mut f, "");
+    f.state()
+        .request_output_power(&b, PowerRequest::Off)
+        .unwrap();
+
+    let reply = dispatch(
+        Request::Settings(crate::ipc::protocol::SettingsRequest::Set {
+            key: format!("outputs.{b}.enabled"),
+            value: serde_json::json!(true),
+        }),
+        f.state(),
+    );
+    f.state().pending_mode_changes.clear();
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(f.state().output_enabled(&b));
+    assert!(f.state().output_power_overrides.is_empty());
+}

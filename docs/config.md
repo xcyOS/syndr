@@ -1293,7 +1293,7 @@ Supported fields:
 - `outer_gap` — overrides [snap] outer_gap on this monitor.
 - `vrr` — variable refresh rate (Adaptive-Sync, FreeSync, G-Sync Compatible): "off" (default), "on" (always) or "fullscreen" (only while a fullscreen window covers the monitor; spares VA panels the desktop flicker VRR can cause). Ignored where the monitor or driver lacks VRR.
 - `bit_depth` — 8 (default) or 10 bits per channel for the scanout buffer; 10 falls back to 8 where the driver or link can't carry it. Smoother gradients on 10-bit panels. Applies on config reload, without a modeset.
-- `enabled` — false keeps a connected monitor dark and out of the layout, as if unplugged, and frees its CRTC for the others (default: true). Switch it at runtime with `syndr msg output NAME on|off|toggle` or `wlr-randr --output NAME --off`; a runtime choice lasts until this value changes. The first monitor found always lights.
+- `enabled` — false keeps a connected monitor dark and out of the layout, as if unplugged, and frees its CRTC for the others (default: true). Switch it at runtime with `syndr msg output NAME on|off|toggle` or `wlr-randr --output NAME --off`; a runtime choice lasts until this value changes or is set through settings. The first monitor found always lights.
 - `hot_corners` — corner actions for this monitor (see below).
 
 Hot corners run any [keybindings] action when the cursor enters a corner of this output, and re-arm once it leaves. "none" leaves a corner unbound.

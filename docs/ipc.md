@@ -185,7 +185,7 @@ in the `outputs` reply with `"enabled":false`, its modes and no current mode, so
 settings page can offer to light it again. `wlr-randr --output DP-2 --off` and
 `--on` do the same through wlr-output-management, and `--adaptive-sync
 enabled|disabled` switches VRR. A runtime choice lasts until the output's
-`enabled` or `vrr` value in the config changes.
+`enabled` or `vrr` value in the config changes, or a settings app writes it.
 
 ### Subscribing to changes
 

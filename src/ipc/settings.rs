@@ -69,9 +69,15 @@ pub(super) fn cmd_settings(request: SettingsRequest, state: &mut Syndr) -> Reply
             }
         }
         SettingsRequest::Set { key, value } => {
-            apply(state, &config_path, &layer_path, &key, Some(value))
+            let reply = apply(state, &config_path, &layer_path, &key, Some(value));
+            note_output_decisions(state, &reply, [key.as_str()]);
+            reply
         }
-        SettingsRequest::Reset { key } => apply(state, &config_path, &layer_path, &key, None),
+        SettingsRequest::Reset { key } => {
+            let reply = apply(state, &config_path, &layer_path, &key, None);
+            note_output_decisions(state, &reply, [key.as_str()]);
+            reply
+        }
         SettingsRequest::Apply { changes } => {
             let base = read_or_empty(&config_path)?;
             let layer = read_or_empty(&layer_path)?;
@@ -85,10 +91,28 @@ pub(super) fn cmd_settings(request: SettingsRequest, state: &mut Syndr) -> Reply
                 write_layer(&layer_path, &new_layer)?;
                 reload_after_write(state, &config_path, &layer_path);
             }
-            keys.iter()
+            let reply = keys
+                .iter()
                 .map(|k| layers::effective(&base, &new_layer, k))
                 .collect::<Result<Vec<_>, _>>()
-                .map(Response::Settings)
+                .map(Response::Settings);
+            note_output_decisions(state, &reply, keys.iter().map(String::as_str));
+            reply
+        }
+    }
+}
+
+fn note_output_decisions<'a>(
+    state: &mut Syndr,
+    reply: &Reply,
+    keys: impl IntoIterator<Item = &'a str>,
+) {
+    if reply.is_err() {
+        return;
+    }
+    for key in keys {
+        if let Ok(layers::SettingKey::Output { name, field }) = layers::SettingKey::parse(key) {
+            state.settings_decided(&name, &field);
         }
     }
 }

@@ -92,6 +92,35 @@ impl Syndr {
     }
 }
 
+impl Syndr {
+    /// A settings write of `outputs.<entry>.enabled` or `.vrr` is the user
+    /// deciding again, even when the value matches the config already (a
+    /// settings page lighting a monitor that `output NAME off` parked): drop
+    /// the runtime choice of every connector that entry selects.
+    pub(crate) fn settings_decided(&mut self, entry: &str, field: &str) {
+        let selects = |config: &syndr::config::Config, connector: &str| {
+            connector == entry
+                || config
+                    .output_config(connector)
+                    .is_some_and(|c| c.name == entry)
+        };
+        match field {
+            "enabled" => {
+                let config = &self.config;
+                self.output_power_overrides
+                    .retain(|connector, _| !selects(config, connector));
+                self.pending_enable_check = true;
+            }
+            "vrr" => {
+                let config = &self.config;
+                self.vrr_overrides
+                    .retain(|connector, _| !selects(config, connector));
+            }
+            _ => {}
+        }
+    }
+}
+
 fn configured_enabled(config: &syndr::config::Config, connector: &str) -> bool {
     config.output_config(connector).is_none_or(|c| c.enabled)
 }

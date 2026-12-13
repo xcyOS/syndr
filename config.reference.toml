@@ -746,8 +746,8 @@
 # #                     others (default: true). Switch it at runtime with
 # #                     `syndr msg output NAME on|off|toggle` or
 # #                     `wlr-randr --output NAME --off`; a runtime choice lasts
-# #                     until this value changes. The first monitor found
-# #                     always lights.
+# #                     until this value changes or is set through settings.
+# #                     The first monitor found always lights.
 # #   hot_corners     — corner actions for this monitor (see below).
 # #
 # # Hot corners run any [keybindings] action when the cursor enters a corner of
