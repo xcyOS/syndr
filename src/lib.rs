@@ -1,6 +1,7 @@
 pub mod canvas;
 pub mod config;
 pub mod desktop_entry;
+pub mod gpu_pin;
 pub mod layout;
 pub mod legacy_names;
 pub mod protocols;
