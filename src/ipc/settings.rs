@@ -177,6 +177,7 @@ fn output_detail(state: &Syndr, output: &Output) -> OutputDetail {
     identities.push(make_model);
     identities.push(props.model.clone());
     OutputDetail {
+        enabled: true,
         config_entry: cfg.map(|c| c.name.clone()).filter(|n| n != "*"),
         identities,
         make: props.make,
@@ -191,7 +192,7 @@ fn output_detail(state: &Syndr, output: &Output) -> OutputDetail {
         position: location,
         transform: transform_name(output.current_transform()).into(),
         vrr_support: hw.vrr_support.get().map(str::to_owned),
-        vrr_mode: match cfg.map(|c| c.vrr).unwrap_or_default() {
+        vrr_mode: match state.output_vrr(&name) {
             syndr::config::VrrMode::Off => "off",
             syndr::config::VrrMode::On => "on",
             syndr::config::VrrMode::Fullscreen => "fullscreen",
@@ -213,6 +214,70 @@ pub(super) fn cmd_outputs(state: &Syndr) -> Reply {
         .outputs()
         .map(|o| output_detail(state, o))
         .collect();
+    outputs.extend(state.idle_connectors.iter().map(|c| idle_detail(state, c)));
     outputs.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Response::Outputs(outputs))
+}
+
+/// A monitor kept dark: what its EDID says, no current mode or position.
+fn idle_detail(state: &Syndr, c: &crate::state::output_power::IdleConnector) -> OutputDetail {
+    let cfg = state.config.output_config(&c.name);
+    let make_model = format!("{} {}", c.make, c.model);
+    let mut identities = Vec::new();
+    if !c.serial.is_empty() {
+        identities.push(format!("{make_model} {}", c.serial));
+    }
+    identities.push(make_model);
+    identities.push(c.model.clone());
+    let preferred = c
+        .modes
+        .iter()
+        .find(|m| m.3)
+        .or(c.modes.first())
+        .map(|m| (m.0, m.1))
+        .unwrap_or((0, 0));
+    OutputDetail {
+        name: c.name.clone(),
+        enabled: false,
+        make: c.make.clone(),
+        model: c.model.clone(),
+        serial: c.serial.clone(),
+        identities,
+        config_entry: cfg.map(|o| o.name.clone()).filter(|n| n != "*"),
+        size_mm: [c.physical_size.0, c.physical_size.1],
+        ppi: syndr::scale::ppi(preferred, c.physical_size),
+        modes: c
+            .modes
+            .iter()
+            .map(|&(width, height, refresh_mhz, preferred)| ModeDetail {
+                width,
+                height,
+                refresh_mhz,
+                preferred,
+                current: false,
+            })
+            .collect(),
+        scale: cfg.and_then(|o| o.scale).unwrap_or(1.0),
+        suggested_scale: syndr::scale::suggested_scale(
+            preferred,
+            c.physical_size,
+            is_laptop_panel(&c.name),
+        ),
+        logical_size: [0, 0],
+        position: [0, 0],
+        transform: "normal".into(),
+        vrr_support: None,
+        vrr_mode: match state.output_vrr(&c.name) {
+            syndr::config::VrrMode::Off => "off",
+            syndr::config::VrrMode::On => "on",
+            syndr::config::VrrMode::Fullscreen => "fullscreen",
+        }
+        .into(),
+        vrr_active: false,
+        bit_depth: match cfg.map(|o| o.bit_depth).unwrap_or_default() {
+            syndr::config::BitDepth::Eight => 8,
+            syndr::config::BitDepth::Ten => 10,
+        },
+        scanout_format: None,
+    }
 }

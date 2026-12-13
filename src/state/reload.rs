@@ -248,7 +248,8 @@ impl Syndr {
 
         let cursor_pan_changed = new_config.edge_pan_cursor != self.config.edge_pan_cursor;
 
-        self.config = new_config;
+        let old_config = std::mem::replace(&mut self.config, new_config);
+        self.keep_output_choices_across_reload(&old_config);
 
         if cursor_pan_changed {
             self.set_cursor_edge_pan(self.config.edge_pan_cursor);

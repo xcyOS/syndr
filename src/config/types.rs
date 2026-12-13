@@ -1417,6 +1417,9 @@ pub struct OutputConfig {
     pub outer_gap: Option<f64>,
     pub vrr: VrrMode,
     pub bit_depth: BitDepth,
+    /// `false` leaves the monitor dark and out of the layout, as if unplugged
+    /// (its CRTC freed for the other outputs).
+    pub enabled: bool,
 }
 
 /// When an output runs at a variable refresh rate (Adaptive-Sync / FreeSync /

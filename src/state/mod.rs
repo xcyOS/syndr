@@ -29,6 +29,7 @@ mod membership;
 mod navigation;
 mod output;
 pub(crate) mod output_hw;
+pub(crate) mod output_power;
 pub mod persistence;
 mod pinned;
 pub(crate) use pinned::clamp_pin_frame;
@@ -1283,6 +1284,19 @@ pub struct Syndr {
     pub pending_mode_changes: HashMap<String, ModeIntent>,
     /// Set by a config reload: the udev loop re-checks each output's bit depth.
     pub pending_format_check: bool,
+    /// Runtime on/off choices per connector (`syndr msg output`,
+    /// wlr-output-management), over `[[outputs]] enabled`. A reload keeps them
+    /// unless that output's configured value changed.
+    pub output_power_overrides: HashMap<String, bool>,
+    /// Runtime VRR choices per connector (wlr-output-management
+    /// `set_adaptive_sync`), over `[[outputs]] vrr`.
+    pub vrr_overrides: HashMap<String, syndr::config::VrrMode>,
+    /// An output was switched on or off: the backend lights or darkens
+    /// connectors to match `output_enabled` on its next pass.
+    pub pending_enable_check: bool,
+    /// Connected monitors the backend keeps dark (disabled), for `outputs`
+    /// replies and wlr-output-management heads.
+    pub idle_connectors: Vec<output_power::IdleConnector>,
 
     pub satellite: Option<crate::xwayland::Satellite>,
 

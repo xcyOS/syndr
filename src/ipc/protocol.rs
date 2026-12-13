@@ -144,6 +144,23 @@ pub enum Request {
     /// Every connected output with its modes, scale (and the suggested one),
     /// VRR and color depth: what a display settings page needs.
     Outputs,
+    /// Switch a connected monitor on or off. Off leaves the layout as if it
+    /// were unplugged and frees its CRTC; the last lit monitor can't go off.
+    /// Replies `Ok` once the request is accepted; the backend applies it on
+    /// its next pass.
+    OutputPower {
+        name: String,
+        power: OutputPower,
+    },
+}
+
+/// What [`Request::OutputPower`] asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputPower {
+    On,
+    Off,
+    Toggle,
 }
 
 /// A [`Request::Settings`] operation. Keys are dotted, as the schema lists
@@ -278,6 +295,10 @@ pub enum Response {
 pub struct OutputDetail {
     /// Connector name, e.g. `HDMI-A-1`.
     pub name: String,
+    /// `false` for a connected monitor kept dark (`[[outputs]] enabled =
+    /// false` or `output NAME off`): it has no current mode or position.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     pub make: String,
     pub model: String,
     pub serial: String,
@@ -544,6 +565,10 @@ pub fn socket_path_in(runtime_dir: &Path, wayland_display: &str) -> PathBuf {
     runtime_dir
         .join("syndr")
         .join(format!("ipc-{wayland_display}.sock"))
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[cfg(test)]

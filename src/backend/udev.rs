@@ -213,6 +213,7 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
         && !data.background_animation_due_any()
         && !data.output_config_dirty
         && data.pending_dpms.is_empty()
+        && !data.pending_enable_check
         && !any_chunked_pending
     {
         // A capped animated background still needs a wake-up for its next
@@ -427,10 +428,16 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
         apply_bit_depth_changes(surfaces, data);
     }
 
+    // 4a''. A monitor was switched on or off (config, IPC, wlr-output-management).
+    if std::mem::take(&mut data.pending_enable_check) {
+        apply_output_enablement(&mut dev, data);
+    }
+
     // 4b. Re-notify output management clients after apply_output_config
     if data.output_config_dirty {
         data.output_config_dirty = false;
-        let head_state = collect_output_state_from_surfaces(&dev.surfaces, &dev.drm);
+        let head_state =
+            collect_output_state_from_surfaces(&dev.surfaces, &dev.drm, &data.idle_connectors);
         syndr::protocols::output_management::notify_changes::<Syndr>(
             &mut data.output_management_state,
             head_state,
@@ -1132,8 +1139,13 @@ pub fn init_udev(
             data.active_outputs.insert(surface.output.clone());
             render_frame(data, &mut surface.compositor, &surface.output, crtc);
         }
-        // 13. Notify output management clients of initial state
-        let head_state = collect_output_state_from_surfaces(&dev.surfaces, &dev.drm);
+        // 13. Notify output management clients of initial state. A monitor
+        // configured off that lit anyway (it came up first) is darkened by the
+        // enablement pass on the first render.
+        data.idle_connectors = idle_connectors(&dev.drm_scanner, &dev.surfaces, &dev.drm);
+        data.pending_enable_check = true;
+        let head_state =
+            collect_output_state_from_surfaces(&dev.surfaces, &dev.drm, &data.idle_connectors);
         syndr::protocols::output_management::notify_changes::<Syndr>(
             &mut data.output_management_state,
             head_state,
@@ -1207,22 +1219,7 @@ fn rescan_connectors(dev: &mut DeviceData, data: &mut Syndr) {
                             "connected"
                         }
                     );
-                    // Placeholders are retired inside output_connected,
-                    // after create_surface — the sequence is synchronous
-                    // within this handler, so active_output() never
-                    // observes a gap.
-                    let saved = data.saved_camera_state();
-                    let dh = data.display_handle.clone();
-                    if let Some(sd) =
-                        create_surface(drm, gbm, render_formats, &connector, crtc, &dh, data)
-                    {
-                        surfaces.insert(crtc, sd);
-                        let new_output = surfaces[&crtc].output.clone();
-                        data.output_connected(&new_output, &saved);
-                        data.active_outputs.insert(new_output);
-                        let surface = surfaces.get_mut(&crtc).unwrap();
-                        render_frame(data, &mut surface.compositor, &surface.output, crtc);
-                    }
+                    light_connector(drm, gbm, render_formats, surfaces, &connector, crtc, data);
                 }
                 DrmScanEvent::Disconnected {
                     crtc: Some(crtc), ..
@@ -1232,20 +1229,154 @@ fn rescan_connectors(dev: &mut DeviceData, data: &mut Syndr) {
                         let is_last = surfaces.is_empty();
                         teardown_output(data, surface, is_last);
                     }
-                    data.frames_pending.remove(&crtc);
-                    data.rejected_flip_retried.remove(&crtc);
-                    data.fence_failures.remove(&crtc);
-                    data.forget_lock_frame(crtc);
-                    if let Some(token) = data.estimated_vblank_timers.remove(&crtc) {
-                        data.loop_handle.remove(token);
-                    }
+                    forget_crtc(data, crtc);
                 }
                 _ => {}
             }
         }
     }
+    data.idle_connectors = idle_connectors(drm_scanner, surfaces, drm);
     // Notify output management clients after hotplug changes
-    let head_state = collect_output_state_from_surfaces(surfaces, drm);
+    let head_state = collect_output_state_from_surfaces(surfaces, drm, &data.idle_connectors);
+    syndr::protocols::output_management::notify_changes::<Syndr>(
+        &mut data.output_management_state,
+        head_state,
+    );
+}
+
+/// Light a connected connector: create its surface and output, map it into
+/// the layout and queue its first frame. Shared by hotplug and switching a
+/// monitor back on.
+fn light_connector(
+    drm: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    render_formats: &[Format],
+    surfaces: &mut HashMap<crtc::Handle, SurfaceData>,
+    connector: &connector::Info,
+    crtc: crtc::Handle,
+    data: &mut Syndr,
+) {
+    // Placeholders are retired inside output_connected, after create_surface —
+    // the sequence is synchronous, so active_output() never observes a gap.
+    let saved = data.saved_camera_state();
+    let dh = data.display_handle.clone();
+    if let Some(sd) = create_surface(drm, gbm, render_formats, connector, crtc, &dh, data) {
+        surfaces.insert(crtc, sd);
+        let new_output = surfaces[&crtc].output.clone();
+        data.output_connected(&new_output, &saved);
+        data.active_outputs.insert(new_output);
+        let surface = surfaces.get_mut(&crtc).unwrap();
+        render_frame(data, &mut surface.compositor, &surface.output, crtc);
+    }
+}
+
+/// Drop the per-CRTC bookkeeping of an output that went away.
+fn forget_crtc(data: &mut Syndr, crtc: crtc::Handle) {
+    data.frames_pending.remove(&crtc);
+    data.rejected_flip_retried.remove(&crtc);
+    data.fence_failures.remove(&crtc);
+    data.forget_lock_frame(crtc);
+    if let Some(token) = data.estimated_vblank_timers.remove(&crtc) {
+        data.loop_handle.remove(token);
+    }
+}
+
+/// Connected monitors with a CRTC that have no surface: the ones kept dark.
+fn idle_connectors(
+    drm_scanner: &DrmScanner,
+    surfaces: &HashMap<crtc::Handle, SurfaceData>,
+    drm: &DrmDevice,
+) -> Vec<crate::state::output_power::IdleConnector> {
+    let mut idle: Vec<_> = drm_scanner
+        .crtcs()
+        .filter(|(_, crtc)| !surfaces.contains_key(crtc))
+        .map(|(info, _)| {
+            let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+            let edid = smithay_drm_extras::display_info::for_connector(drm, info.handle());
+            let size = info.size().unwrap_or((0, 0));
+            crate::state::output_power::IdleConnector {
+                make: edid
+                    .as_ref()
+                    .and_then(|i| i.make())
+                    .unwrap_or_else(|| "Unknown".to_string()),
+                model: edid
+                    .as_ref()
+                    .and_then(|i| i.model())
+                    .unwrap_or_else(|| name.clone()),
+                serial: edid.as_ref().and_then(|i| i.serial()).unwrap_or_default(),
+                physical_size: (size.0 as i32, size.1 as i32),
+                modes: info
+                    .modes()
+                    .iter()
+                    .map(|m| {
+                        (
+                            m.size().0 as i32,
+                            m.size().1 as i32,
+                            m.vrefresh() as i32 * 1000,
+                            m.mode_type().contains(control::ModeTypeFlags::PREFERRED),
+                        )
+                    })
+                    .collect(),
+                name,
+            }
+        })
+        .collect();
+    idle.sort_by(|a, b| a.name.cmp(&b.name));
+    idle
+}
+
+/// Light or darken connectors to match [`Syndr::output_enabled`]. A dark
+/// output leaves the layout as an unplugged one does, and its CRTC is cleared
+/// so the hardware stops scanning it out. The last lit output always stays.
+fn apply_output_enablement(dev: &mut DeviceData, data: &mut Syndr) {
+    let DeviceData {
+        ref drm_scanner,
+        ref mut drm,
+        ref gbm,
+        ref render_formats,
+        ref mut surfaces,
+        ..
+    } = *dev;
+    let mut off: Vec<(String, crtc::Handle)> = surfaces
+        .iter()
+        .filter(|(_, s)| !data.output_enabled(&s.output.name()))
+        .map(|(crtc, s)| (s.output.name(), *crtc))
+        .collect();
+    off.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, crtc) in off {
+        if surfaces.len() <= 1 {
+            tracing::warn!("Output {name}: stays on, it is the only one lit");
+            data.output_power_overrides.insert(name, true);
+            break;
+        }
+        let Some(mut surface) = surfaces.remove(&crtc) else {
+            continue;
+        };
+        if let Err(e) = surface.compositor.clear() {
+            tracing::warn!("Output {name}: clearing its CRTC failed: {e:?}");
+        }
+        tracing::info!("Output {name}: off");
+        teardown_output(data, surface, false);
+        forget_crtc(data, crtc);
+    }
+    let dark: Vec<(connector::Info, crtc::Handle)> = drm_scanner
+        .crtcs()
+        .filter(|(_, crtc)| !surfaces.contains_key(crtc))
+        .map(|(info, crtc)| (info.clone(), crtc))
+        .collect();
+    for (connector, crtc) in dark {
+        let name = format!(
+            "{}-{}",
+            connector.interface().as_str(),
+            connector.interface_id()
+        );
+        if data.output_enabled(&name) {
+            tracing::info!("Output {name}: on");
+            light_connector(drm, gbm, render_formats, surfaces, &connector, crtc, data);
+        }
+    }
+    data.idle_connectors = idle_connectors(drm_scanner, surfaces, drm);
+    let head_state = collect_output_state_from_surfaces(surfaces, drm, &data.idle_connectors);
     syndr::protocols::output_management::notify_changes::<Syndr>(
         &mut data.output_management_state,
         head_state,
@@ -1557,6 +1688,13 @@ fn create_surface(
         "Output {connector_name}: {make} {model} {serial_number} \
          ([[outputs]] name can be this, \"{make} {model}\" or \"{model}\")"
     );
+
+    // The first monitor lights even when disabled, so a session never starts
+    // with nowhere to draw; the enablement pass darkens it once another is up.
+    if !state.output_enabled(&connector_name) && state.space.outputs().next().is_some() {
+        tracing::info!("Output {connector_name}: off (enabled = false or syndr msg output)");
+        return None;
+    }
 
     let output_cfg = state.config.output_config(&connector_name);
 
@@ -1922,11 +2060,7 @@ fn vrr_label(support: smithay::backend::drm::VrrSupport) -> &'static str {
 /// blank the screen each time.
 fn sync_vrr(data: &Syndr, compositor: &mut GbmDrmCompositor, output: &Output) {
     use smithay::backend::drm::VrrSupport;
-    let mode = data
-        .config
-        .output_config(&output.name())
-        .map(|c| c.vrr)
-        .unwrap_or_default();
+    let mode = data.output_vrr(&output.name());
     let wanted = mode.wanted(data.is_output_visually_fullscreen(output));
     if wanted == compositor.vrr_enabled() {
         return;
@@ -2483,6 +2617,7 @@ fn apply_pending_mode_changes(
 fn collect_output_state_from_surfaces(
     surfaces: &HashMap<crtc::Handle, SurfaceData>,
     drm: &DrmDevice,
+    idle: &[crate::state::output_power::IdleConnector],
 ) -> HashMap<String, OutputHeadState> {
     use smithay::reexports::drm::control::Device as ControlDevice;
     let mut result = HashMap::new();
@@ -2542,6 +2677,39 @@ fn collect_output_state_from_surfaces(
                 position: (layout_pos.x, layout_pos.y),
                 transform,
                 scale,
+                enabled: true,
+                adaptive_sync: crate::state::output_hw::output_hardware(output)
+                    .vrr_active
+                    .get(),
+            },
+        );
+    }
+    for c in idle {
+        result.insert(
+            c.name.clone(),
+            OutputHeadState {
+                name: c.name.clone(),
+                description: format!("{} {} ({})", c.make, c.model, c.name),
+                make: c.make.clone(),
+                model: c.model.clone(),
+                serial_number: c.serial.clone(),
+                physical_size: c.physical_size,
+                modes: c
+                    .modes
+                    .iter()
+                    .map(|&(width, height, refresh, preferred)| ModeInfo {
+                        width,
+                        height,
+                        refresh,
+                        preferred,
+                    })
+                    .collect(),
+                current_mode_index: None,
+                position: (0, 0),
+                transform: smithay::utils::Transform::Normal,
+                scale: 1.0,
+                enabled: false,
+                adaptive_sync: false,
             },
         );
     }

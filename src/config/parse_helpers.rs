@@ -853,6 +853,7 @@ pub(super) fn parse_output_rule(
         outer_gap,
         vrr,
         bit_depth,
+        enabled: r.enabled.unwrap_or(true),
     })
 }
 

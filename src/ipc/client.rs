@@ -329,8 +329,31 @@ pub enum Msg {
     /// `identities` lists the `[[outputs]] name` values that select the
     /// monitor on any port.
     ///
-    /// `--json` reply: `{"Ok":{"Outputs":[{"name":"HDMI-A-1","model":"..","modes":[..],"scale":1.25,"suggested_scale":1.25,"vrr_mode":"fullscreen",..}]}}`.
+    /// `--json` reply: `{"Ok":{"Outputs":[{"name":"HDMI-A-1","enabled":true,"model":"..","modes":[..],"scale":1.25,"suggested_scale":1.25,"vrr_mode":"fullscreen",..}]}}`.
+    /// A monitor that is off is listed with `"enabled":false`.
     Outputs,
+    /// Switch a connected monitor on or off without unplugging it.
+    ///
+    /// Off takes it out of the layout as an unplug does (its windows move to
+    /// the others) and frees its CRTC, so the other monitors keep their full
+    /// bandwidth and VRR range: park a slow second screen while a game runs on
+    /// the fast one. The choice lasts until changed, a reload keeps it unless
+    /// that output's `enabled` in the config changed, and the last lit monitor
+    /// can't be switched off. `[[outputs]] enabled = false` makes it the
+    /// default.
+    Output {
+        /// Connector name, as `syndr msg outputs` lists it (e.g. `DP-2`).
+        name: String,
+        #[arg(value_enum)]
+        power: OutputPowerArg,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum OutputPowerArg {
+    On,
+    Off,
+    Toggle,
 }
 
 /// `syndr msg settings` operations. A key is dotted as the schema lists it
@@ -567,6 +590,14 @@ fn to_request(msg: &Msg) -> Result<Request, String> {
         Msg::DebugCounters => Request::DebugCounters,
         Msg::Subscribe => Request::Subscribe,
         Msg::Outputs => Request::Outputs,
+        Msg::Output { name, power } => Request::OutputPower {
+            name: name.clone(),
+            power: match power {
+                OutputPowerArg::On => super::protocol::OutputPower::On,
+                OutputPowerArg::Off => super::protocol::OutputPower::Off,
+                OutputPowerArg::Toggle => super::protocol::OutputPower::Toggle,
+            },
+        },
         Msg::Settings(cmd) => Request::Settings(match cmd {
             SettingsCmd::Schema => SettingsRequest::Schema,
             SettingsCmd::Get { key } => SettingsRequest::Get { key: key.clone() },
@@ -865,6 +896,10 @@ fn print_response(out: &mut impl Write, response: Response) -> std::io::Result<(
         }
         Response::Outputs(outputs) => {
             for o in outputs {
+                if !o.enabled {
+                    writeln!(out, "{}: {} {} | off", o.name, o.make, o.model)?;
+                    continue;
+                }
                 let current = o.modes.iter().find(|m| m.current);
                 writeln!(
                     out,
