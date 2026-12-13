@@ -20,6 +20,9 @@ pub struct OutputHardware {
     /// `None` until the connector has been asked (only once VRR is wanted).
     pub vrr_support: Cell<Option<&'static str>>,
     pub vrr_active: Cell<bool>,
+    /// The depth (`true` = 10 bit) last tried and not reached, so a reload
+    /// doesn't retry a format the hardware refused.
+    pub tried_depth: Cell<Option<bool>>,
 }
 
 pub fn output_hardware(output: &Output) -> &OutputHardware {

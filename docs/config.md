@@ -1248,7 +1248,7 @@ FPS cap for screen recording and casting (0 = none; 30 or 60 trims the cost whil
 
 Default: `true`
 
-offer linux-drm-syncobj-v1 where the driver supports it (needed for smooth NVIDIA clients); false only to debug
+offer linux-drm-syncobj-v1 where the driver supports it (needed for smooth NVIDIA clients); false only to debug; read at startup
 
 ## `[output.outline]`
 
@@ -1288,7 +1288,7 @@ Supported fields:
 - `focus_placement` — overrides the top-level focus_placement on this monitor.
 - `outer_gap` — overrides [snap] outer_gap on this monitor.
 - `vrr` — variable refresh rate (Adaptive-Sync, FreeSync, G-Sync Compatible): "off" (default), "on" (always) or "fullscreen" (only while a fullscreen window covers the monitor; spares VA panels the desktop flicker VRR can cause). Ignored where the monitor or driver lacks VRR.
-- `bit_depth` — 8 (default) or 10 bits per channel for the scanout buffer; 10 falls back to 8 where the driver or link can't carry it. Smoother gradients on 10-bit panels. Applies when the monitor (re)connects.
+- `bit_depth` — 8 (default) or 10 bits per channel for the scanout buffer; 10 falls back to 8 where the driver or link can't carry it. Smoother gradients on 10-bit panels. Applies on config reload, without a modeset.
 - `hot_corners` — corner actions for this monitor (see below).
 
 Hot corners run any [keybindings] action when the cursor enters a corner of this output, and re-arm once it leaves. "none" leaves a corner unbound.

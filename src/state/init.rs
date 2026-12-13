@@ -432,6 +432,7 @@ impl Syndr {
             unplugged_cameras: HashMap::new(),
             output_config_dirty: false,
             pending_mode_changes: HashMap::new(),
+            pending_format_check: false,
             satellite: None,
             udev_device: None,
             last_titlebar_click: None,

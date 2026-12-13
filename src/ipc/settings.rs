@@ -36,6 +36,20 @@ fn write_layer(path: &std::path::Path, text: &str) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("failed to replace {}: {e}", path.display()))
 }
 
+/// Reload now, and record the files' mtime as seen so the inotify watch
+/// doesn't reload the same change a second time.
+fn reload_after_write(
+    state: &mut Syndr,
+    config_path: &std::path::Path,
+    layer_path: &std::path::Path,
+) {
+    state.config_file_mtime = [config_path, layer_path]
+        .into_iter()
+        .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+        .max();
+    state.reload_config();
+}
+
 pub(super) fn cmd_settings(request: SettingsRequest, state: &mut Syndr) -> Reply {
     let (config_path, layer_path) = state.config_files();
     match request {
@@ -69,7 +83,7 @@ pub(super) fn cmd_settings(request: SettingsRequest, state: &mut Syndr) -> Reply
             )?;
             if new_layer != layer {
                 write_layer(&layer_path, &new_layer)?;
-                state.reload_config();
+                reload_after_write(state, &config_path, &layer_path);
             }
             keys.iter()
                 .map(|k| layers::effective(&base, &new_layer, k))
@@ -91,7 +105,7 @@ fn apply(
     let new_layer = layers::apply_setting(&base, &layer, key, value)?;
     if new_layer != layer {
         write_layer(layer_path, &new_layer)?;
-        state.reload_config();
+        reload_after_write(state, config_path, layer_path);
     }
     layers::effective(&base, &new_layer, key).map(Response::Setting)
 }

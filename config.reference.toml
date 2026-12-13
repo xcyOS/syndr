@@ -695,7 +695,8 @@
                                      # never capped
 # explicit_sync = true               # offer linux-drm-syncobj-v1 where the
                                      # driver supports it (needed for smooth
-                                     # NVIDIA clients); false only to debug
+                                     # NVIDIA clients); false only to debug;
+                                     # read at startup
 
 [output.outline]
 # color = "#ffffff"           # outline color for other monitors' viewports
@@ -738,7 +739,7 @@
 # #   bit_depth       — 8 (default) or 10 bits per channel for the scanout
 # #                     buffer; 10 falls back to 8 where the driver or link
 # #                     can't carry it. Smoother gradients on 10-bit panels.
-# #                     Applies when the monitor (re)connects.
+# #                     Applies on config reload, without a modeset.
 # #   hot_corners     — corner actions for this monitor (see below).
 # #
 # # Hot corners run any [keybindings] action when the cursor enters a corner of

@@ -303,6 +303,7 @@ impl Syndr {
     /// in-place via `Output::change_current_state`. Same position lookup as
     /// `output_connected` so reload and startup place outputs identically.
     fn apply_output_rules_after_reload(&mut self) {
+        self.pending_format_check = true;
         use smithay::utils::Transform;
         use syndr::config::{OutputMode as ConfigOutputMode, OutputPosition};
 

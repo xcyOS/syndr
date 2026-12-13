@@ -1281,6 +1281,8 @@ pub struct Syndr {
     /// Drained by the udev render loop, which resolves each intent to a
     /// concrete `control::Mode`. Keyed by output name; backend resolves CRTCs.
     pub pending_mode_changes: HashMap<String, ModeIntent>,
+    /// Set by a config reload: the udev loop re-checks each output's bit depth.
+    pub pending_format_check: bool,
 
     pub satellite: Option<crate::xwayland::Satellite>,
 

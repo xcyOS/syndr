@@ -104,6 +104,8 @@ struct DeviceData {
 
 struct SurfaceData {
     compositor: GbmDrmCompositor,
+    /// Kept for `DrmCompositor::set_format` when `bit_depth` changes at runtime.
+    allocator: GbmAllocator<DrmDeviceFd>,
     output: Output,
     connector: connector::Handle,
     make: String,
@@ -417,6 +419,12 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
         // Same pattern as the hotplug callback at line ~527.
         let DeviceData { drm, surfaces, .. } = &mut *dev;
         apply_pending_mode_changes(drm, surfaces, data);
+    }
+
+    // 4a'. A reload may have changed an output's bit_depth.
+    if std::mem::take(&mut data.pending_format_check) {
+        let DeviceData { surfaces, .. } = &mut *dev;
+        apply_bit_depth_changes(surfaces, data);
     }
 
     // 4b. Re-notify output management clients after apply_output_config
@@ -1662,7 +1670,7 @@ fn create_surface(
                 &output,
                 fallback_surface,
                 None,
-                allocator,
+                allocator.clone(),
                 GbmFramebufferExporter::new(gbm.clone(), None.into()),
                 formats.iter().copied(),
                 fallback_formats,
@@ -1713,6 +1721,7 @@ fn create_surface(
     let global = output.create_global::<Syndr>(dh);
     let mut surface = SurfaceData {
         compositor,
+        allocator,
         output,
         connector: connector.handle(),
         make,
@@ -2327,6 +2336,54 @@ fn queue_estimated_vblank_timer(data: &mut Syndr, output: &Output, crtc: crtc::H
 }
 
 use syndr::protocols::output_management::{ModeInfo, OutputHeadState};
+
+fn is_ten_bit(format: Fourcc) -> bool {
+    matches!(
+        format,
+        Fourcc::Xrgb2101010 | Fourcc::Xbgr2101010 | Fourcc::Argb2101010 | Fourcc::Abgr2101010
+    )
+}
+
+/// Swap each output's swapchain to the configured `bit_depth` without a
+/// modeset: the formats are tried in the same order `DrmCompositor::new` uses,
+/// so a link that can't carry 10 bits stays on 8. A depth the hardware can't
+/// reach is tried once per change, not every reload.
+fn apply_bit_depth_changes(surfaces: &mut HashMap<crtc::Handle, SurfaceData>, data: &mut Syndr) {
+    for surface in surfaces.values_mut() {
+        let name = surface.output.name();
+        let depth = data
+            .config
+            .output_config(&name)
+            .map(|c| c.bit_depth)
+            .unwrap_or_default();
+        let want_ten = depth == syndr::config::BitDepth::Ten;
+        let hw = crate::state::output_hw::output_hardware(&surface.output);
+        if want_ten == is_ten_bit(surface.compositor.format()) {
+            hw.tried_depth.set(None);
+            continue;
+        }
+        if hw.tried_depth.get() == Some(want_ten) {
+            continue;
+        }
+        hw.tried_depth.set(Some(want_ten));
+        let modifiers: Vec<_> = surface.compositor.modifiers().to_vec();
+        let applied = color_formats(depth).iter().copied().find(|code| {
+            surface
+                .compositor
+                .set_format(surface.allocator.clone(), *code, modifiers.iter().copied())
+                .is_ok()
+        });
+        match applied {
+            Some(code) => {
+                tracing::info!("Output {name}: scanout format now {code:?}");
+                *hw.scanout_format.borrow_mut() = Some(format!("{code:?}").to_uppercase());
+                data.render.remove_output(&name);
+                data.redraws_needed.insert(surface.output.clone());
+            }
+            None => tracing::warn!("Output {name}: no {depth:?} scanout format accepted"),
+        }
+    }
+}
 
 /// Drain `data.pending_mode_changes`, applying each via `DrmCompositor::use_mode`.
 /// Safe with a page flip in flight: `use_mode` only validates (TEST_ONLY commit)
