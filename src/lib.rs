@@ -4,6 +4,7 @@ pub mod desktop_entry;
 pub mod layout;
 pub mod legacy_names;
 pub mod protocols;
+pub mod scale;
 pub mod session;
 pub mod stage;
 pub mod text;

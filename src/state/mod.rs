@@ -28,6 +28,7 @@ mod map_pending;
 mod membership;
 mod navigation;
 mod output;
+pub(crate) mod output_hw;
 pub mod persistence;
 mod pinned;
 pub(crate) use pinned::clamp_pin_frame;
@@ -861,6 +862,9 @@ pub struct Syndr {
 
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
+    /// linux-drm-syncobj-v1, bound to the primary DRM device; `None` on winit
+    /// and on drivers without syncobj eventfd support.
+    pub syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     /// DRM render-node `dev_t` and DMA-BUF formats. `None` on winit (nested
     /// compositor has no direct DRM device). Used by ext-image-copy-capture.
     pub render_device: Option<u64>,
@@ -1183,6 +1187,9 @@ pub struct Syndr {
     pub lock_frame_on_screen: HashSet<crtc::Handle>,
 
     pub config_file_mtime: Option<std::time::SystemTime>,
+    /// `(config, settings layer)` paths in place of the real ones; set by
+    /// tests so a reload never reads the developer's own config.
+    pub config_files_override: Option<(std::path::PathBuf, std::path::PathBuf)>,
 
     /// Clock for `tick_all_animations`' dt: one per frame, not per output, so
     /// outputs rendering in one iteration don't double-tick.
@@ -1274,6 +1281,8 @@ pub struct Syndr {
     /// Drained by the udev render loop, which resolves each intent to a
     /// concrete `control::Mode`. Keyed by output name; backend resolves CRTCs.
     pub pending_mode_changes: HashMap<String, ModeIntent>,
+    /// Set by a config reload: the udev loop re-checks each output's bit depth.
+    pub pending_format_check: bool,
 
     pub satellite: Option<crate::xwayland::Satellite>,
 

@@ -2146,3 +2146,98 @@ fn system_config_tier_follows_xdg_config_dirs_in_order() {
         vec![PathBuf::from("/etc/xdg/syndr/config.toml")]
     );
 }
+
+#[test]
+fn explicit_sync_is_on_unless_turned_off() {
+    let (config, _) = Config::from_toml_collect("").unwrap();
+    assert!(config.backend.explicit_sync);
+    let (config, _) = Config::from_toml_collect("[backend]\nexplicit_sync = false").unwrap();
+    assert!(!config.backend.explicit_sync);
+}
+
+#[test]
+fn output_vrr_and_bit_depth_parse_and_default() {
+    let toml_str = r#"
+        [[outputs]]
+        name = "HDMI-A-1"
+        vrr = "fullscreen"
+        bit_depth = 10
+
+        [[outputs]]
+        name = "DP-1"
+    "#;
+    let config = Config::from_toml(toml_str).unwrap();
+    let hdmi = config.output_config("HDMI-A-1").unwrap();
+    assert_eq!(hdmi.vrr, VrrMode::Fullscreen);
+    assert_eq!(hdmi.bit_depth, BitDepth::Ten);
+    let dp = config.output_config("DP-1").unwrap();
+    assert_eq!(dp.vrr, VrrMode::Off);
+    assert_eq!(dp.bit_depth, BitDepth::Eight);
+}
+
+#[test]
+fn bad_vrr_or_bit_depth_warns_and_keeps_the_entry() {
+    let toml_str = r#"
+        [[outputs]]
+        name = "HDMI-A-1"
+        scale = 1.25
+        vrr = "always"
+        bit_depth = 12
+    "#;
+    let (config, warnings) = Config::from_toml_collect(toml_str).unwrap();
+    let oc = config.output_config("HDMI-A-1").unwrap();
+    assert_eq!(oc.scale, Some(1.25));
+    assert_eq!(oc.vrr, VrrMode::Off);
+    assert_eq!(oc.bit_depth, BitDepth::Eight);
+    assert!(warnings.iter().any(|w| w.contains("vrr 'always'")));
+    assert!(warnings.iter().any(|w| w.contains("bit_depth 12")));
+}
+
+#[test]
+fn vrr_fullscreen_follows_the_cover() {
+    assert!(!VrrMode::Off.wanted(true));
+    assert!(VrrMode::On.wanted(false));
+    assert!(VrrMode::Fullscreen.wanted(true));
+    assert!(!VrrMode::Fullscreen.wanted(false));
+}
+
+#[test]
+fn an_output_entry_can_name_the_monitor_instead_of_the_port() {
+    let toml_str = r#"
+        [[outputs]]
+        name = "Odyssey G75F"
+        scale = 1.25
+
+        [[outputs]]
+        name = "Acme Corp Panel 9 SN123"
+        scale = 2.0
+
+        [[outputs]]
+        name = "DP-2"
+        scale = 1.0
+
+        [[outputs]]
+        name = "*"
+        scale = 1.5
+    "#;
+    let config = Config::from_toml(toml_str).unwrap();
+    let id = |make: &str, model: &str, serial: &str| OutputIdentity {
+        make: make.into(),
+        model: model.into(),
+        serial: serial.into(),
+    };
+    register_output_identity(
+        "HDMI-A-1",
+        id("Samsung Electric Company", "Odyssey G75F", ""),
+    );
+    register_output_identity("DP-1", id("Acme Corp", "Panel 9", "SN123"));
+    register_output_identity("DP-2", id("Samsung Electric Company", "Odyssey G75F", ""));
+    register_output_identity("DP-3", id("Acme Corp", "Panel 9", "SN999"));
+
+    let scale = |conn: &str| config.output_config(conn).unwrap().scale;
+    assert_eq!(scale("HDMI-A-1"), Some(1.25), "bare model");
+    assert_eq!(scale("DP-1"), Some(2.0), "make model serial");
+    assert_eq!(scale("DP-2"), Some(1.0), "the port name still wins");
+    assert_eq!(scale("DP-3"), Some(1.5), "another serial falls to *");
+    assert_eq!(scale("eDP-1"), Some(1.5), "unregistered falls to *");
+}

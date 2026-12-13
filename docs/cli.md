@@ -70,6 +70,8 @@ syndr msg --json focus --id 5
 | [`action`](#syndr-msg-action) | Run a config action, e.g. `action close-window`, `action switch-layout next` |
 | [`screenshot`](#syndr-msg-screenshot) | Capture a canvas PNG. With no subcommand, captures the active output's current view of the canvas |
 | [`debug-counters`](#syndr-msg-debug-counters) | Print internal collection sizes for leak diagnosis (unstable keys) |
+| [`settings`](#syndr-msg-settings) | Read and change settings without editing config.toml |
+| [`outputs`](#syndr-msg-outputs) | List the outputs with their modes, scale and suggested scale, pixel density, VRR and color depth |
 
 #### `syndr msg state`
 
@@ -488,4 +490,112 @@ Keys are internal field names and change between releases; don't script against 
 
 ```bash
 syndr msg debug-counters
+```
+
+#### `syndr msg settings`
+
+```
+syndr msg settings <COMMAND>
+```
+
+Read and change settings without editing config.toml.
+
+Changes go to `settings.toml` beside `config.toml`, which is merged over it and applied at once; config.toml is never rewritten. This is the interface settings apps (yarro) use.
+
+```bash
+syndr msg settings set outputs.HDMI-A-1.scale 1.25
+```
+
+| Command | Description |
+| --- | --- |
+| [`schema`](#syndr-msg-settings-schema) | Every documented option with its kind, default and description |
+| [`get`](#syndr-msg-settings-get) | Print a key's effective value and where it comes from (default, config or settings); with no key, every key settings.toml sets |
+| [`set`](#syndr-msg-settings-set) | Set a key in settings.toml and apply it |
+| [`reset`](#syndr-msg-settings-reset) | Remove a key from settings.toml, back to config.toml or the default |
+| [`apply`](#syndr-msg-settings-apply) | Several changes as one config and one reload: `key=value` sets (value as for `set`), `key=` resets |
+
+##### `syndr msg settings schema`
+
+```
+syndr msg settings schema
+```
+
+Every documented option with its kind, default and description.
+
+Read from the same reference the docs are generated from, plus the fields an `[[outputs]]` entry takes.
+
+`--json` reply: `{"Ok":{"SettingsSchema":{"settings":[{"key":"snap.gap","section":"snap","group":"..","kind":"float","default":12.0,"doc":".."}],"output_fields":[..]}}}`.
+
+```bash
+syndr msg --json settings schema
+```
+
+##### `syndr msg settings get`
+
+```
+syndr msg settings get [KEY]
+```
+
+Print a key's effective value and where it comes from (default, config or settings); with no key, every key settings.toml sets.
+
+`--json` reply: `{"Ok":{"Setting":{"key":"snap.gap","value":12.0,"source":"default"}}}`.
+
+```bash
+syndr msg settings get snap.gap
+```
+
+##### `syndr msg settings set`
+
+```
+syndr msg settings set <KEY> <VALUE>
+```
+
+Set a key in settings.toml and apply it.
+
+The value is TOML or JSON (`true`, `1.25`, `"fullscreen"`, `[1, 2]`); a bare word is taken as a string. Refused, with nothing written, when the key is unknown or the config would reject or warn about the value.
+
+```bash
+syndr msg settings set outputs.HDMI-A-1.vrr fullscreen
+```
+
+##### `syndr msg settings reset`
+
+```
+syndr msg settings reset <KEY>
+```
+
+Remove a key from settings.toml, back to config.toml or the default
+
+```bash
+syndr msg settings reset snap.gap
+```
+
+##### `syndr msg settings apply`
+
+```
+syndr msg settings apply <CHANGES>...
+```
+
+Several changes as one config and one reload: `key=value` sets (value as for `set`), `key=` resets.
+
+Any refused change refuses them all. `--json` reply: `{"Ok":{"Settings":[{"key":"outputs.DP-1.scale","value":1.25,"source":"settings"}]}}`.
+
+```bash
+syndr msg settings apply outputs.DP-1.scale=1.25 outputs.DP-1.mode=5120x2160@180 snap.gap=
+```
+
+#### `syndr msg outputs`
+
+```
+syndr msg outputs
+```
+
+List the outputs with their modes, scale and suggested scale, pixel density, VRR and color depth.
+
+`identities` lists the `[[outputs]] name` values that select the monitor on any port.
+
+`--json` reply: `{"Ok":{"Outputs":[{"name":"HDMI-A-1","model":"..","modes":[..],"scale":1.25,"suggested_scale":1.25,"vrr_mode":"fullscreen",..}]}}`.
+
+```bash
+syndr msg --json outputs
 ```

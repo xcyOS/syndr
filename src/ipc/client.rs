@@ -8,8 +8,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use super::protocol::{
-    BindingInfo, BindingsInfo, Event, Reply, Request, Response, ScreenshotTarget, StateInfo,
-    WindowSelector, socket_path,
+    BindingInfo, BindingsInfo, Event, Reply, Request, Response, ScreenshotTarget, SettingsRequest,
+    StateInfo, WindowSelector, socket_path,
 };
 
 /// How long `syndr msg` waits for the compositor to take a request and answer it.
@@ -316,6 +316,74 @@ pub enum Msg {
     ///
     /// `--json` reply: `{"Ok":{"DebugCounters":{"decorations":2,"stage_entries":2}}}`.
     DebugCounters,
+    /// Read and change settings without editing config.toml.
+    ///
+    /// Changes go to `settings.toml` beside `config.toml`, which is merged over
+    /// it and applied at once; config.toml is never rewritten. This is the
+    /// interface settings apps (yarro) use.
+    #[command(subcommand)]
+    Settings(SettingsCmd),
+    /// List the outputs with their modes, scale and suggested scale, pixel
+    /// density, VRR and color depth.
+    ///
+    /// `identities` lists the `[[outputs]] name` values that select the
+    /// monitor on any port.
+    ///
+    /// `--json` reply: `{"Ok":{"Outputs":[{"name":"HDMI-A-1","model":"..","modes":[..],"scale":1.25,"suggested_scale":1.25,"vrr_mode":"fullscreen",..}]}}`.
+    Outputs,
+}
+
+/// `syndr msg settings` operations. A key is dotted as the schema lists it
+/// (`snap.gap`); an output field is `outputs.<name>.<field>`, the name a
+/// connector or a monitor identity.
+#[derive(clap::Subcommand, Debug)]
+pub enum SettingsCmd {
+    /// Every documented option with its kind, default and description.
+    ///
+    /// Read from the same reference the docs are generated from, plus the
+    /// fields an `[[outputs]]` entry takes.
+    ///
+    /// `--json` reply: `{"Ok":{"SettingsSchema":{"settings":[{"key":"snap.gap","section":"snap","group":"..","kind":"float","default":12.0,"doc":".."}],"output_fields":[..]}}}`.
+    Schema,
+    /// Print a key's effective value and where it comes from (default,
+    /// config or settings); with no key, every key settings.toml sets.
+    ///
+    /// `--json` reply: `{"Ok":{"Setting":{"key":"snap.gap","value":12.0,"source":"default"}}}`.
+    Get { key: Option<String> },
+    /// Set a key in settings.toml and apply it.
+    ///
+    /// The value is TOML or JSON (`true`, `1.25`, `"fullscreen"`, `[1, 2]`);
+    /// a bare word is taken as a string. Refused, with nothing written, when
+    /// the key is unknown or the config would reject or warn about the value.
+    Set { key: String, value: String },
+    /// Remove a key from settings.toml, back to config.toml or the default.
+    Reset { key: String },
+    /// Several changes as one config and one reload: `key=value` sets
+    /// (value as for `set`), `key=` resets.
+    ///
+    /// Any refused change refuses them all. `--json` reply:
+    /// `{"Ok":{"Settings":[{"key":"outputs.DP-1.scale","value":1.25,"source":"settings"}]}}`.
+    Apply {
+        #[arg(required = true)]
+        changes: Vec<String>,
+    },
+}
+
+/// The value `syndr msg settings set` was given: JSON when it parses, else a
+/// bare string, so `vrr fullscreen` needs no quoting.
+fn setting_value(raw: &str) -> serde_json::Value {
+    serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.to_string()))
+}
+
+/// One `key=value` of `syndr msg settings apply`; an empty value resets.
+fn setting_change(raw: &str) -> Result<super::protocol::SettingChange, String> {
+    let (key, value) = raw
+        .split_once('=')
+        .ok_or_else(|| format!("'{raw}': expected key=value (key= resets)"))?;
+    Ok(super::protocol::SettingChange {
+        key: key.to_string(),
+        value: (!value.is_empty()).then(|| setting_value(value)),
+    })
 }
 
 /// What `syndr msg screenshot` captures.
@@ -498,6 +566,22 @@ fn to_request(msg: &Msg) -> Result<Request, String> {
         Msg::Bindings => Request::Bindings,
         Msg::DebugCounters => Request::DebugCounters,
         Msg::Subscribe => Request::Subscribe,
+        Msg::Outputs => Request::Outputs,
+        Msg::Settings(cmd) => Request::Settings(match cmd {
+            SettingsCmd::Schema => SettingsRequest::Schema,
+            SettingsCmd::Get { key } => SettingsRequest::Get { key: key.clone() },
+            SettingsCmd::Set { key, value } => SettingsRequest::Set {
+                key: key.clone(),
+                value: setting_value(value),
+            },
+            SettingsCmd::Reset { key } => SettingsRequest::Reset { key: key.clone() },
+            SettingsCmd::Apply { changes } => SettingsRequest::Apply {
+                changes: changes
+                    .iter()
+                    .map(|c| setting_change(c))
+                    .collect::<Result<_, _>>()?,
+            },
+        }),
         Msg::Focus { app_id, id } => Request::Focus(window_selector(app_id, *id)),
         Msg::Move { x, y, id } => {
             let to = match (x, y) {
@@ -763,6 +847,51 @@ fn print_response(out: &mut impl Write, response: Response) -> std::io::Result<(
         }
         Response::Screenshot { path, .. } => writeln!(out, "{path}"),
         Response::Ok => writeln!(out, "ok"),
+        Response::SettingsSchema(schema) => {
+            for s in &schema.settings {
+                writeln!(out, "{} = {}", s.key, s.default)?;
+            }
+            for f in &schema.output_fields {
+                writeln!(out, "outputs.<name>.{}", f.field)?;
+            }
+            Ok(())
+        }
+        Response::Setting(e) => writeln!(out, "{} = {} ({:?})", e.key, e.value, e.source),
+        Response::Settings(list) => {
+            for e in list {
+                writeln!(out, "{} = {}", e.key, e.value)?;
+            }
+            Ok(())
+        }
+        Response::Outputs(outputs) => {
+            for o in outputs {
+                let current = o.modes.iter().find(|m| m.current);
+                writeln!(
+                    out,
+                    "{}: {} {} | {} | scale {} (suggested {}) | {}x{} logical | VRR {} ({}) | {}-bit {}",
+                    o.name,
+                    o.make,
+                    o.model,
+                    current
+                        .map(|m| format!(
+                            "{}x{}@{:.2}",
+                            m.width,
+                            m.height,
+                            m.refresh_mhz as f64 / 1000.0
+                        ))
+                        .unwrap_or_else(|| "off".into()),
+                    o.scale,
+                    o.suggested_scale,
+                    o.logical_size[0],
+                    o.logical_size[1],
+                    o.vrr_mode,
+                    o.vrr_support.as_deref().unwrap_or("not probed"),
+                    o.bit_depth,
+                    o.scanout_format.as_deref().unwrap_or(""),
+                )?;
+            }
+            Ok(())
+        }
         Response::State(info) => print_state(out, &info),
         Response::Bindings(info) => print_bindings(out, &info),
         Response::DebugCounters(counters) => {

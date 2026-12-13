@@ -321,9 +321,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::fd::AsFd;
 
         let config_path = syndr::config::config_path();
-        data.config_file_mtime = std::fs::metadata(&config_path)
-            .and_then(|m| m.modified())
-            .ok();
+        let settings_path = syndr::config::layers::settings_path();
+        // The newer of the two files: a save to either advances it.
+        let layered_mtime = move || {
+            [&config_path, &settings_path]
+                .into_iter()
+                .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+                .max()
+        };
+        data.config_file_mtime = layered_mtime();
+        let config_path = syndr::config::config_path();
         // Resolve symlinks so a config linked from a dotfiles repo is watched at
         // its real location; fall back to the literal path when it doesn't exist
         // yet, so a later CREATE still fires.
@@ -352,9 +359,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 move |_, _, data: &mut Syndr| {
                                     let mut buffer = [0u8; 1024];
                                     let touched = match inotify.read_events(&mut buffer) {
-                                        Ok(events) => events
-                                            .filter_map(|e| e.name)
-                                            .any(|n| Some(n) == config_name.as_deref()),
+                                        Ok(events) => events.filter_map(|e| e.name).any(|n| {
+                                            Some(n) == config_name.as_deref()
+                                                || n == syndr::config::layers::SETTINGS_FILE
+                                        }),
                                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                                             false
                                         }
@@ -367,9 +375,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     // MOVED_TO on an atomic rename); reload only when
                                     // the file's mtime actually advances.
                                     if touched {
-                                        let mtime = std::fs::metadata(&config_path)
-                                            .and_then(|m| m.modified())
-                                            .ok();
+                                        let mtime = layered_mtime();
                                         if mtime != data.config_file_mtime && mtime.is_some() {
                                             data.config_file_mtime = mtime;
                                             data.reload_config();

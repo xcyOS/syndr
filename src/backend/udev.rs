@@ -60,6 +60,26 @@ const SUPPORTED_COLOR_FORMATS: &[Fourcc] = &[
     Fourcc::Abgr8888,
 ];
 
+/// 10 bpc first, then the 8 bpc set: DrmCompositor tests formats in order, so
+/// a driver, plane or link that can't carry 10 bits lands on 8 by itself.
+const TEN_BIT_COLOR_FORMATS: &[Fourcc] = &[
+    Fourcc::Xrgb2101010,
+    Fourcc::Xbgr2101010,
+    Fourcc::Argb2101010,
+    Fourcc::Abgr2101010,
+    Fourcc::Xrgb8888,
+    Fourcc::Xbgr8888,
+    Fourcc::Argb8888,
+    Fourcc::Abgr8888,
+];
+
+fn color_formats(depth: syndr::config::BitDepth) -> &'static [Fourcc] {
+    match depth {
+        syndr::config::BitDepth::Eight => SUPPORTED_COLOR_FORMATS,
+        syndr::config::BitDepth::Ten => TEN_BIT_COLOR_FORMATS,
+    }
+}
+
 type GbmDrmCompositor = DrmCompositor<
     GbmAllocator<DrmDeviceFd>,
     GbmFramebufferExporter<DrmDeviceFd>,
@@ -84,6 +104,8 @@ struct DeviceData {
 
 struct SurfaceData {
     compositor: GbmDrmCompositor,
+    /// Kept for `DrmCompositor::set_format` when `bit_depth` changes at runtime.
+    allocator: GbmAllocator<DrmDeviceFd>,
     output: Output,
     connector: connector::Handle,
     make: String,
@@ -397,6 +419,12 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
         // Same pattern as the hotplug callback at line ~527.
         let DeviceData { drm, surfaces, .. } = &mut *dev;
         apply_pending_mode_changes(drm, surfaces, data);
+    }
+
+    // 4a'. A reload may have changed an output's bit_depth.
+    if std::mem::take(&mut data.pending_format_check) {
+        let DeviceData { surfaces, .. } = &mut *dev;
+        apply_bit_depth_changes(surfaces, data);
     }
 
     // 4b. Re-notify output management clients after apply_output_config
@@ -782,6 +810,7 @@ pub fn init_udev(
         .dmabuf_state
         .create_global_with_default_feedback::<Syndr>(&data.display_handle, &default_feedback);
     data.dmabuf_global = Some(dmabuf_global);
+    init_explicit_sync(data, drm.device_fd());
 
     // 5. Set up libinput
     let libinput_session = LibinputSessionInterface::from(session.clone());
@@ -1327,9 +1356,30 @@ fn pick_max_mode(modes: &[control::Mode]) -> Option<control::Mode> {
         .copied()
 }
 
-/// Pick the best mode for a connector: prefer MODE_TYPE_PREFERRED,
-/// fall back to the highest-resolution mode.
-fn pick_preferred_mode(modes: &[control::Mode]) -> Option<control::Mode> {
+/// Expose linux-drm-syncobj-v1 on drivers that can wait on syncobj points
+/// through an eventfd. Explicit sync is what NVIDIA's driver is built around:
+/// without it, its Vulkan and EGL clients get implicit-sync fallbacks that show
+/// as flicker and uneven frame pacing.
+fn init_explicit_sync(data: &mut Syndr, device: &DrmDeviceFd) {
+    use smithay::wayland::drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd};
+    if !data.config.backend.explicit_sync {
+        tracing::info!("explicit sync disabled by [backend] explicit_sync = false");
+        return;
+    }
+    if !supports_syncobj_eventfd(device) {
+        tracing::info!("explicit sync unavailable: the DRM device lacks syncobj eventfd");
+        return;
+    }
+    data.syncobj_state = Some(DrmSyncobjState::new::<Syndr>(
+        &data.display_handle,
+        device.clone(),
+    ));
+    tracing::info!("explicit sync (linux-drm-syncobj-v1) enabled");
+}
+
+/// The mode the EDID marks MODE_TYPE_PREFERRED, else the highest-resolution
+/// mode. Kept as the fallback when the higher-refresh pick is rejected.
+fn pick_edid_preferred_mode(modes: &[control::Mode]) -> Option<control::Mode> {
     if let Some(preferred) = modes
         .iter()
         .find(|m| m.mode_type().contains(control::ModeTypeFlags::PREFERRED))
@@ -1337,6 +1387,33 @@ fn pick_preferred_mode(modes: &[control::Mode]) -> Option<control::Mode> {
         return Some(*preferred);
     }
     pick_max_mode(modes)
+}
+
+/// The preferred resolution at its highest progressive refresh rate.
+///
+/// High-refresh monitors commonly mark a 60 Hz mode as preferred (a 5K2K
+/// EDID may flag 5120x2160@60 preferred next to @180), so taking
+/// the flag literally leaves them at 60 Hz until configured. The kernel only
+/// lists modes the link can carry, so the faster sibling is as safe to pick.
+fn pick_preferred_mode(modes: &[control::Mode]) -> Option<control::Mode> {
+    let preferred = pick_edid_preferred_mode(modes)?;
+    modes
+        .iter()
+        .filter(|m| m.size() == preferred.size())
+        .filter(|m| !m.flags().contains(control::ModeFlags::INTERLACE))
+        .max_by_key(|m| (refresh_mhz(m), m == &&preferred))
+        .copied()
+        .or(Some(preferred))
+}
+
+/// Refresh in mHz from the timings; `vrefresh()` rounds, and two modes at
+/// 59.94 and 60 Hz would tie on it.
+fn refresh_mhz(mode: &control::Mode) -> u64 {
+    let (htotal, vtotal) = (mode.hsync().2 as u64, mode.vsync().2 as u64);
+    if htotal == 0 || vtotal == 0 {
+        return mode.vrefresh() as u64 * 1000;
+    }
+    mode.clock() as u64 * 1_000_000 / (htotal * vtotal)
 }
 
 /// Where a chosen mode came from. `SynthesizedCvt` modes haven't been
@@ -1446,6 +1523,30 @@ fn create_surface(
         connector.interface_id()
     );
 
+    let edid = smithay_drm_extras::display_info::for_connector(drm, connector.handle());
+    let make = edid
+        .as_ref()
+        .and_then(|i| i.make())
+        .unwrap_or_else(|| "Unknown".to_string());
+    let model = edid
+        .as_ref()
+        .and_then(|i| i.model())
+        .unwrap_or_else(|| connector_name.clone());
+    let serial_number = edid.as_ref().and_then(|i| i.serial()).unwrap_or_default();
+    // Before the config lookup, so an entry naming the monitor finds it.
+    syndr::config::register_output_identity(
+        &connector_name,
+        syndr::config::OutputIdentity {
+            make: make.clone(),
+            model: model.clone(),
+            serial: serial_number.clone(),
+        },
+    );
+    tracing::info!(
+        "Output {connector_name}: {make} {model} {serial_number} \
+         ([[outputs]] name can be this, \"{make} {model}\" or \"{model}\")"
+    );
+
     let output_cfg = state.config.output_config(&connector_name);
 
     let config_mode = output_cfg
@@ -1467,11 +1568,14 @@ fn create_surface(
 
     let (drm_surface, mode) = match drm.create_surface(crtc, mode, &[connector.handle()]) {
         Ok(s) => (s, mode),
-        Err(e) if mode_source == ModeSource::SynthesizedCvt => {
+        Err(e)
+            if mode_source == ModeSource::SynthesizedCvt
+                || pick_edid_preferred_mode(connector.modes()).is_some_and(|p| p != mode) =>
+        {
             tracing::error!(
-                "Output {connector_name}: synthesized CVT mode rejected by kernel ({e}), falling back to preferred"
+                "Output {connector_name}: mode rejected by kernel ({e}), falling back to the EDID-preferred mode"
             );
-            let Some(fallback) = pick_preferred_mode(connector.modes()) else {
+            let Some(fallback) = pick_edid_preferred_mode(connector.modes()) else {
                 tracing::warn!("Output {connector_name}: reports no modes to fall back to");
                 return None;
             };
@@ -1490,16 +1594,6 @@ fn create_surface(
     };
 
     let (phys_w, phys_h) = connector.size().unwrap_or((0, 0));
-    let edid = smithay_drm_extras::display_info::for_connector(drm, connector.handle());
-    let make = edid
-        .as_ref()
-        .and_then(|i| i.make())
-        .unwrap_or_else(|| "Unknown".to_string());
-    let model = edid
-        .as_ref()
-        .and_then(|i| i.model())
-        .unwrap_or_else(|| connector_name.clone());
-    let serial_number = edid.as_ref().and_then(|i| i.serial()).unwrap_or_default();
     let output = Output::new(
         connector_name.clone(),
         PhysicalProperties {
@@ -1523,7 +1617,11 @@ fn create_surface(
         );
         1.0
     });
-    let scale = smithay::output::Scale::Fractional(scale_val);
+    let scale = smithay::output::Scale::Fractional(syndr::scale::representable_scale(
+        scale_val,
+        (output_mode.size.w, output_mode.size.h),
+    ));
+    let formats = color_formats(output_cfg.map(|c| c.bit_depth).unwrap_or_default());
     let transform = output_cfg
         .and_then(|c| c.transform)
         .unwrap_or(Transform::Normal);
@@ -1543,7 +1641,7 @@ fn create_surface(
         None,
         allocator.clone(),
         GbmFramebufferExporter::new(gbm.clone(), None.into()),
-        SUPPORTED_COLOR_FORMATS.iter().copied(),
+        formats.iter().copied(),
         render_formats.iter().copied(),
         drm.cursor_size(),
         Some(gbm.clone()),
@@ -1572,9 +1670,9 @@ fn create_surface(
                 &output,
                 fallback_surface,
                 None,
-                allocator,
+                allocator.clone(),
                 GbmFramebufferExporter::new(gbm.clone(), None.into()),
-                SUPPORTED_COLOR_FORMATS.iter().copied(),
+                formats.iter().copied(),
                 fallback_formats,
                 drm.cursor_size(),
                 Some(gbm.clone()),
@@ -1587,6 +1685,27 @@ fn create_surface(
             }
         }
     };
+
+    tracing::info!(
+        "Output {connector_name}: scanout format {:?}",
+        compositor.format()
+    );
+    {
+        use crate::state::output_hw::{HwMode, output_hardware};
+        let hw = output_hardware(&output);
+        *hw.modes.borrow_mut() = connector
+            .modes()
+            .iter()
+            .filter(|m| !m.flags().contains(control::ModeFlags::INTERLACE))
+            .map(|m| HwMode {
+                width: m.size().0 as i32,
+                height: m.size().1 as i32,
+                refresh_mhz: refresh_mhz(m) as i32,
+                preferred: m.mode_type().contains(control::ModeTypeFlags::PREFERRED),
+            })
+            .collect();
+        *hw.scanout_format.borrow_mut() = Some(format!("{:?}", compositor.format()).to_uppercase());
+    }
 
     let gamma_props = GammaProps::new(drm, crtc);
     if gamma_props.is_none() {
@@ -1602,6 +1721,7 @@ fn create_surface(
     let global = output.create_global::<Syndr>(dh);
     let mut surface = SurfaceData {
         compositor,
+        allocator,
         output,
         connector: connector.handle(),
         make,
@@ -1773,6 +1893,87 @@ fn report_fence_failure(output: &Output, what: &str, first: bool) {
     );
 }
 
+fn vrr_label(support: smithay::backend::drm::VrrSupport) -> &'static str {
+    use smithay::backend::drm::VrrSupport;
+    match support {
+        VrrSupport::Supported => "supported",
+        VrrSupport::RequiresModeset => "requires-modeset",
+        VrrSupport::NotSupported => "unsupported",
+    }
+}
+
+/// Turn VRR on or off for the next frame to match the output's `vrr` mode.
+///
+/// `fullscreen` follows the visual cover rather than the stage, so the switch
+/// lands when the window fills the screen, not when its animation starts. A
+/// connector that can only change VRR with a modeset is left alone outside
+/// `on`, where the switch happens once: toggling it per fullscreen would
+/// blank the screen each time.
+fn sync_vrr(data: &Syndr, compositor: &mut GbmDrmCompositor, output: &Output) {
+    use smithay::backend::drm::VrrSupport;
+    let mode = data
+        .config
+        .output_config(&output.name())
+        .map(|c| c.vrr)
+        .unwrap_or_default();
+    let wanted = mode.wanted(data.is_output_visually_fullscreen(output));
+    if wanted == compositor.vrr_enabled() {
+        return;
+    }
+    // Asked once per output: the property read is an ioctl, and an
+    // unsupported monitor would otherwise pay it every frame.
+    let hw = crate::state::output_hw::output_hardware(output);
+    let support = match hw.vrr_support.get() {
+        Some("supported") => VrrSupport::Supported,
+        Some("requires-modeset") => VrrSupport::RequiresModeset,
+        Some(_) => VrrSupport::NotSupported,
+        None => {
+            let support = compositor
+                .surface()
+                .current_connectors()
+                .into_iter()
+                .map(|conn| {
+                    compositor
+                        .vrr_supported(conn)
+                        .unwrap_or(VrrSupport::NotSupported)
+                })
+                .min_by_key(|s| match s {
+                    VrrSupport::NotSupported => 0,
+                    VrrSupport::RequiresModeset => 1,
+                    VrrSupport::Supported => 2,
+                })
+                .unwrap_or(VrrSupport::NotSupported);
+            tracing::info!("Output {}: VRR support {support:?}", output.name());
+            hw.vrr_support.set(Some(vrr_label(support)));
+            support
+        }
+    };
+    let allowed = match support {
+        VrrSupport::Supported => true,
+        VrrSupport::RequiresModeset => !wanted || mode == syndr::config::VrrMode::On,
+        VrrSupport::NotSupported => !wanted,
+    };
+    if !allowed {
+        return;
+    }
+    match compositor.use_vrr(wanted) {
+        Ok(()) => {
+            hw.vrr_active.set(wanted);
+            tracing::info!(
+                "Output {}: VRR {}",
+                output.name(),
+                if wanted { "on" } else { "off" }
+            );
+        }
+        Err(err) => {
+            // Once: treat the connector as unsupported rather than retry each frame.
+            tracing::warn!("Output {}: switching VRR failed: {err}", output.name());
+            hw.vrr_support
+                .set(Some(vrr_label(VrrSupport::NotSupported)));
+        }
+    }
+}
+
 /// Render a single frame and queue it to the DRM compositor.
 fn render_frame(
     data: &mut Syndr,
@@ -1799,6 +2000,8 @@ fn render_frame(
 
     // Flush Wayland clients
     data.display_handle.flush_clients().ok();
+
+    sync_vrr(data, compositor, output);
 
     let (camera_moved, zoom_changed, bg_animated) =
         crate::render::prepare_background_frame(data, output, std::time::Instant::now());
@@ -2134,6 +2337,54 @@ fn queue_estimated_vblank_timer(data: &mut Syndr, output: &Output, crtc: crtc::H
 
 use syndr::protocols::output_management::{ModeInfo, OutputHeadState};
 
+fn is_ten_bit(format: Fourcc) -> bool {
+    matches!(
+        format,
+        Fourcc::Xrgb2101010 | Fourcc::Xbgr2101010 | Fourcc::Argb2101010 | Fourcc::Abgr2101010
+    )
+}
+
+/// Swap each output's swapchain to the configured `bit_depth` without a
+/// modeset: the formats are tried in the same order `DrmCompositor::new` uses,
+/// so a link that can't carry 10 bits stays on 8. A depth the hardware can't
+/// reach is tried once per change, not every reload.
+fn apply_bit_depth_changes(surfaces: &mut HashMap<crtc::Handle, SurfaceData>, data: &mut Syndr) {
+    for surface in surfaces.values_mut() {
+        let name = surface.output.name();
+        let depth = data
+            .config
+            .output_config(&name)
+            .map(|c| c.bit_depth)
+            .unwrap_or_default();
+        let want_ten = depth == syndr::config::BitDepth::Ten;
+        let hw = crate::state::output_hw::output_hardware(&surface.output);
+        if want_ten == is_ten_bit(surface.compositor.format()) {
+            hw.tried_depth.set(None);
+            continue;
+        }
+        if hw.tried_depth.get() == Some(want_ten) {
+            continue;
+        }
+        hw.tried_depth.set(Some(want_ten));
+        let modifiers: Vec<_> = surface.compositor.modifiers().to_vec();
+        let applied = color_formats(depth).iter().copied().find(|code| {
+            surface
+                .compositor
+                .set_format(surface.allocator.clone(), *code, modifiers.iter().copied())
+                .is_ok()
+        });
+        match applied {
+            Some(code) => {
+                tracing::info!("Output {name}: scanout format now {code:?}");
+                *hw.scanout_format.borrow_mut() = Some(format!("{code:?}").to_uppercase());
+                data.render.remove_output(&name);
+                data.redraws_needed.insert(surface.output.clone());
+            }
+            None => tracing::warn!("Output {name}: no {depth:?} scanout format accepted"),
+        }
+    }
+}
+
 /// Drain `data.pending_mode_changes`, applying each via `DrmCompositor::use_mode`.
 /// Safe with a page flip in flight: `use_mode` only validates (TEST_ONLY commit)
 /// and stages the mode; the real modeset lands with the next frame commit.
@@ -2307,6 +2558,69 @@ mod tests {
     use std::io::Write;
     use std::num::NonZeroU32;
     use std::os::unix::net::UnixStream;
+
+    fn edid_mode(w: u16, h: u16, hz: u32, preferred: bool, interlace: bool) -> control::Mode {
+        let mut raw = cvt::synth_cvt(w, h, hz).unwrap();
+        raw.type_ = drm_ffi::DRM_MODE_TYPE_DRIVER
+            | if preferred {
+                drm_ffi::DRM_MODE_TYPE_PREFERRED
+            } else {
+                0
+            };
+        if interlace {
+            raw.flags |= drm_ffi::DRM_MODE_FLAG_INTERLACE;
+        }
+        control::Mode::from(raw)
+    }
+
+    fn summary(m: control::Mode) -> (u16, u16, u32) {
+        (m.size().0, m.size().1, m.vrefresh())
+    }
+
+    #[test]
+    fn preferred_takes_the_preferred_resolution_at_its_highest_refresh() {
+        // Odyssey G7 G75F style: 60 Hz flagged preferred, 180 Hz alongside.
+        let modes = [
+            edid_mode(5120, 2160, 60, true, false),
+            edid_mode(5120, 2160, 120, false, false),
+            edid_mode(5120, 2160, 180, false, false),
+            edid_mode(3840, 2160, 240, false, false),
+            edid_mode(2560, 1440, 60, false, false),
+        ];
+        assert_eq!(
+            summary(pick_preferred_mode(&modes).unwrap()),
+            (5120, 2160, 180)
+        );
+        assert_eq!(
+            summary(pick_edid_preferred_mode(&modes).unwrap()),
+            (5120, 2160, 60)
+        );
+    }
+
+    #[test]
+    fn preferred_skips_interlaced_modes() {
+        let modes = [
+            edid_mode(1920, 1080, 60, true, false),
+            edid_mode(1920, 1080, 120, false, true),
+        ];
+        assert_eq!(
+            summary(pick_preferred_mode(&modes).unwrap()),
+            (1920, 1080, 60)
+        );
+    }
+
+    #[test]
+    fn preferred_without_a_flag_falls_back_to_the_largest_mode() {
+        let modes = [
+            edid_mode(1920, 1080, 144, false, false),
+            edid_mode(2560, 1440, 60, false, false),
+            edid_mode(2560, 1440, 75, false, false),
+        ];
+        assert_eq!(
+            summary(pick_preferred_mode(&modes).unwrap()),
+            (2560, 1440, 75)
+        );
+    }
 
     #[test]
     fn only_einval_is_einval() {

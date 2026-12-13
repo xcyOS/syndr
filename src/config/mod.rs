@@ -1,5 +1,7 @@
 mod defaults;
 mod display;
+pub mod layers;
+pub mod schema;
 
 mod parse;
 mod parse_helpers;
@@ -457,12 +459,20 @@ impl Config {
     }
 
     /// Find the output config for a given connector name (e.g. "eDP-1"). An
-    /// exact-name entry always wins; a `name = "*"` entry is the fallback for
-    /// any output without one.
+    /// exact-name entry wins, then one naming the monitor itself ("make model
+    /// serial", "make model" or the bare model, as registered with
+    /// [`register_output_identity`]), so a profile follows the monitor from
+    /// port to port; a `name = "*"` entry is the fallback for the rest.
     pub fn output_config(&self, connector_name: &str) -> Option<&OutputConfig> {
         self.output_configs
             .iter()
             .find(|c| c.name == connector_name)
+            .or_else(|| {
+                OUTPUT_IDENTITIES.with_borrow(|ids| {
+                    let id = ids.get(connector_name)?;
+                    self.output_configs.iter().find(|c| id.matches(&c.name))
+                })
+            })
             .or_else(|| self.output_configs.iter().find(|c| c.name == "*"))
     }
 
@@ -500,21 +510,20 @@ impl Config {
 
     /// Like `load_from` but returns config file warnings alongside the config.
     pub fn load_from_collect(config_path: &std::path::Path) -> (Self, Vec<String>) {
-        let (raw, mut warnings) = match std::fs::read_to_string(config_path) {
-            Ok(contents) => {
+        let (raw, mut warnings) = match layers::read_layered(config_path, &layers::settings_path())
+        {
+            Ok((contents, layer_warning)) => {
                 tracing::info!("Loaded config from {}", config_path.display());
+                let mut warnings: Vec<String> = layer_warning.into_iter().collect();
                 match ::toml::from_str::<ConfigFile>(&contents) {
-                    Ok(cf) => (cf, vec![]),
+                    Ok(cf) => (cf, warnings),
                     Err(e) => {
                         let msg = format!("config error: {e}");
                         tracing::error!("{msg}");
-                        (ConfigFile::default(), vec![msg])
+                        warnings.push(msg);
+                        (ConfigFile::default(), warnings)
                     }
                 }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                tracing::info!("No config file found, using defaults");
-                (ConfigFile::default(), vec![])
             }
             Err(e) => {
                 let msg = format!("config: failed to read {}: {e}", config_path.display());
@@ -531,13 +540,10 @@ impl Config {
     /// read or parse failure; `Ok` carries the non-fatal value warnings. A missing
     /// file is not a failure: the compositor runs on built-in defaults.
     pub fn check_from(path: &std::path::Path) -> Result<Vec<String>, String> {
-        let contents = match std::fs::read_to_string(path) {
-            Ok(contents) => contents,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-            Err(e) => return Err(format!("config: failed to read {}: {e}", path.display())),
-        };
+        let (contents, layer_warning) = layers::read_layered(path, &layers::settings_path())
+            .map_err(|e| format!("config: failed to read {}: {e}", path.display()))?;
         Self::from_toml_collect(&contents)
-            .map(|(_, warnings)| warnings)
+            .map(|(_, warnings)| layer_warning.into_iter().chain(warnings).collect())
             .map_err(|e| format!("config error: {e}"))
     }
 
@@ -1507,3 +1513,35 @@ impl Default for Config {
 
 #[cfg(test)]
 mod tests;
+
+/// The EDID identity of the monitor on a connector, for `[[outputs]]`
+/// entries that name the monitor rather than the port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputIdentity {
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+}
+
+impl OutputIdentity {
+    fn matches(&self, name: &str) -> bool {
+        let make_model = format!("{} {}", self.make, self.model);
+        name == self.model
+            || name == make_model
+            || (!self.serial.is_empty() && name == format!("{make_model} {}", self.serial))
+    }
+}
+
+// Thread-local rather than a Config field: Config is rebuilt on every reload,
+// while identities come from the backend once per connect. One compositor
+// thread, and in-process tests on separate threads don't see each other's.
+thread_local! {
+    static OUTPUT_IDENTITIES: std::cell::RefCell<HashMap<String, OutputIdentity>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// Record which monitor is on `connector_name`; replaces an earlier record
+/// for the same connector.
+pub fn register_output_identity(connector_name: &str, identity: OutputIdentity) {
+    OUTPUT_IDENTITIES.with_borrow_mut(|ids| ids.insert(connector_name.to_string(), identity));
+}

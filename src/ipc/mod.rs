@@ -19,6 +19,7 @@ use syndr::window_ext::WindowExt;
 
 pub mod client;
 pub mod protocol;
+mod settings;
 
 use self::protocol::{
     BindingInfo, BindingsInfo, CanvasPoint, Event, OutputInfo, RelaunchCommandInfo, Reply, Request,
@@ -296,6 +297,8 @@ pub(crate) fn dispatch(request: Request, state: &mut Syndr) -> Reply {
             scale,
             path,
         } => cmd_screenshot(&target, scale, &path, state),
+        Request::Settings(request) => settings::cmd_settings(request, state),
+        Request::Outputs => settings::cmd_outputs(state),
     }
 }
 
@@ -320,6 +323,11 @@ fn is_mutating(request: &Request) -> bool {
             // pick it up. Bare get/list (no `to`, no `delete`) stays a pure query.
             | Request::Bookmark { to: Some(_), .. }
             | Request::Bookmark { delete: true, .. }
+            | Request::Settings(
+                protocol::SettingsRequest::Set { .. }
+                    | protocol::SettingsRequest::Reset { .. }
+                    | protocol::SettingsRequest::Apply { .. }
+            )
     )
 }
 

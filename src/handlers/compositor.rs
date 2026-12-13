@@ -24,6 +24,7 @@ use smithay::{
             get_parent, is_sync_subsurface, with_states, with_surface_tree_upward,
         },
         dmabuf::get_dmabuf,
+        drm_syncobj::DrmSyncobjCachedState,
         seat::WaylandFocus,
         shell::xdg::XdgToplevelSurfaceData,
         shm::{ShmHandler, ShmState},
@@ -167,9 +168,19 @@ impl CompositorHandler for Syndr {
         // DMA-BUF readiness blocker. Must inspect the *pending* buffer here
         // (not in commit()) so the blocker delays the commit it belongs to —
         // by commit() time pending has already merged into current.
+        //
+        // An explicit-sync client (linux-drm-syncobj-v1) attaches an acquire
+        // point instead: wait on that timeline point, not the dmabuf's implicit
+        // fence, which NVIDIA does not populate.
         add_pre_commit_hook::<Syndr, _>(surface, |state, _dh, surface| {
-            let maybe_dmabuf = with_states(surface, |surface_data| {
-                surface_data
+            let (maybe_dmabuf, acquire_point) = with_states(surface, |surface_data| {
+                let acquire_point = surface_data
+                    .cached_state
+                    .get::<DrmSyncobjCachedState>()
+                    .pending()
+                    .acquire_point
+                    .clone();
+                let dmabuf = surface_data
                     .cached_state
                     .get::<SurfaceAttributes>()
                     .pending()
@@ -178,22 +189,36 @@ impl CompositorHandler for Syndr {
                     .and_then(|assignment| match assignment {
                         BufferAssignment::NewBuffer(buffer) => get_dmabuf(buffer).cloned().ok(),
                         _ => None,
-                    })
+                    });
+                (dmabuf, acquire_point)
             });
             let Some(dmabuf) = maybe_dmabuf else { return };
-            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
+            let Some(client) = surface.client() else {
                 return;
             };
-            let Some(client) = surface.client() else {
+            if let Some(acquire_point) = acquire_point
+                && let Ok((blocker, source)) = acquire_point.generate_blocker()
+            {
+                let client = client.clone();
+                let inserted = state
+                    .loop_handle
+                    .insert_source(source, move |_, _, data: &mut Syndr| {
+                        clear_client_blocker(data, &client);
+                        Ok(())
+                    })
+                    .is_ok();
+                if inserted {
+                    add_blocker(surface, blocker);
+                    return;
+                }
+            }
+            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
                 return;
             };
             let inserted = state
                 .loop_handle
                 .insert_source(source, move |_, _, data: &mut Syndr| {
-                    if let Some(client_state) = client.get_data::<ClientState>() {
-                        let dh = data.display_handle.clone();
-                        client_state.compositor_state.blocker_cleared(data, &dh);
-                    }
+                    clear_client_blocker(data, &client);
                     Ok(())
                 })
                 .is_ok();
@@ -1021,5 +1046,12 @@ impl BufferHandler for Syndr {
 impl ShmHandler for Syndr {
     fn shm_state(&self) -> &ShmState {
         &self.shm_state
+    }
+}
+
+fn clear_client_blocker(data: &mut Syndr, client: &smithay::reexports::wayland_server::Client) {
+    if let Some(client_state) = client.get_data::<ClientState>() {
+        let dh = data.display_handle.clone();
+        client_state.compositor_state.blocker_cleared(data, &dh);
     }
 }

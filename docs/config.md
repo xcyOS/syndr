@@ -1244,6 +1244,12 @@ Default: `0`
 
 FPS cap for screen recording and casting (0 = none; 30 or 60 trims the cost while gaming and streaming); screenshots are never capped
 
+### `explicit_sync`
+
+Default: `true`
+
+offer linux-drm-syncobj-v1 where the driver supports it (needed for smooth NVIDIA clients); false only to debug; read at startup
+
 ## `[output.outline]`
 
 ### `color`
@@ -1266,11 +1272,11 @@ Default: `0.5`
 
 ## Outputs
 
-Per-monitor settings, matched by connector name (see `wlr-randr` or the startup log). An output with no entry gets scale 1.0. On the winit backend only `position`, `focus_placement` and `outer_gap` apply.
+Per-monitor settings, matched by connector name (see `wlr-randr` or the startup log) or by the monitor itself: "make model serial", "make model" or the bare model, exactly as the startup log prints them, so the entry follows the monitor to any port. A connector-name entry wins over a monitor entry. An output with no entry gets scale 1.0. On the winit backend only `position`, `focus_placement` and `outer_gap` apply.
 
 `name = "*"` matches every output without its own entry; its `position` is ignored (always "auto"). An exact entry replaces it wholesale: fields don't merge.
 
-`mode`: "preferred" (the default, and the safe choice), "max" (highest resolution, then refresh), "WxH" (an advertised mode, else preferred) or "WxH@Hz" (forced, with a generated modeline if the monitor doesn't advertise it; some panels reject it).
+`mode`: "preferred" (the default, and the safe choice: the monitor's preferred resolution at its highest advertised refresh, falling back to the exact preferred mode if the kernel rejects it), "max" (highest resolution, then refresh), "WxH" (an advertised mode, else preferred) or "WxH@Hz" (forced, with a generated modeline if the monitor doesn't advertise it; some panels reject it).
 
 Supported fields:
 
@@ -1281,6 +1287,8 @@ Supported fields:
 - `mode` — see above (default: preferred).
 - `focus_placement` — overrides the top-level focus_placement on this monitor.
 - `outer_gap` — overrides [snap] outer_gap on this monitor.
+- `vrr` — variable refresh rate (Adaptive-Sync, FreeSync, G-Sync Compatible): "off" (default), "on" (always) or "fullscreen" (only while a fullscreen window covers the monitor; spares VA panels the desktop flicker VRR can cause). Ignored where the monitor or driver lacks VRR.
+- `bit_depth` — 8 (default) or 10 bits per channel for the scanout buffer; 10 falls back to 8 where the driver or link can't carry it. Smoother gradients on 10-bit panels. Applies on config reload, without a modeset.
 - `hot_corners` — corner actions for this monitor (see below).
 
 Hot corners run any [keybindings] action when the cursor enters a corner of this output, and re-arm once it leaves. "none" leaves a corner unbound.
@@ -1295,6 +1303,12 @@ transform = "normal"     # normal, 90, 180, 270, flipped, flipped-90, flipped-18
 position = "auto"        # "auto" (left-to-right) or [x, y] in layout coords
 mode = "preferred"       # "preferred", "max", "1920x1080", or "2560x1440@144"
 outer_gap = 6.0          # a tighter margin on the small laptop screen
+
+[[outputs]]
+name = "Odyssey G75F"     # a 40" 5120x2160 180 Hz VA ultrawide, on any port
+scale = 1.25             # 140 PPI: 4096x1728 logical
+vrr = "fullscreen"
+bit_depth = 10
 
 [[outputs]]
 name = "HDMI-A-1"

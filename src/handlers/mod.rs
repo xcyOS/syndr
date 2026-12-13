@@ -230,6 +230,12 @@ impl TabletSeatHandler for Syndr {
     }
 }
 
+impl smithay::wayland::drm_syncobj::DrmSyncobjHandler for Syndr {
+    fn drm_syncobj_state(&mut self) -> Option<&mut smithay::wayland::drm_syncobj::DrmSyncobjState> {
+        self.syncobj_state.as_mut()
+    }
+}
+
 impl DmabufHandler for Syndr {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
         &mut self.dmabuf_state
@@ -1157,7 +1163,13 @@ impl OutputManagementHandler for Syndr {
             }
 
             let new_transform = cfg.transform;
-            let new_scale = cfg.scale.map(smithay::output::Scale::Fractional);
+            let mode_size = output
+                .current_mode()
+                .map(|m| (m.size.w, m.size.h))
+                .unwrap_or((0, 0));
+            let new_scale = cfg.scale.map(|s| {
+                smithay::output::Scale::Fractional(syndr::scale::representable_scale(s, mode_size))
+            });
             let new_position = cfg.position.map(|(x, y)| (x, y).into());
 
             staged.push(Staged {

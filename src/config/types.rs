@@ -1180,6 +1180,9 @@ pub struct BackendConfig {
     /// re-composite a capture forces, which otherwise rides the compositor's
     /// render rate and competes with a fullscreen client behind it.
     pub max_capture_fps: u32,
+    /// Offer linux-drm-syncobj-v1 when the DRM device supports syncobj
+    /// eventfds. Off only to rule it out while debugging.
+    pub explicit_sync: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1421,6 +1424,42 @@ pub struct OutputConfig {
     pub focus_placement: Option<FocusPlacement>,
     /// `None` inherits `[snap] outer_gap`.
     pub outer_gap: Option<f64>,
+    pub vrr: VrrMode,
+    pub bit_depth: BitDepth,
+}
+
+/// When an output runs at a variable refresh rate (Adaptive-Sync / FreeSync /
+/// G-Sync Compatible).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VrrMode {
+    #[default]
+    Off,
+    /// Always, desktop included.
+    On,
+    /// Only while a fullscreen window covers the output. Spares VA panels the
+    /// gamma flicker a desktop running at varying low rates can show.
+    Fullscreen,
+}
+
+impl VrrMode {
+    /// Whether VRR should be on for an output in this mode right now.
+    pub fn wanted(self, output_fullscreen: bool) -> bool {
+        match self {
+            VrrMode::Off => false,
+            VrrMode::On => true,
+            VrrMode::Fullscreen => output_fullscreen,
+        }
+    }
+}
+
+/// Bits per color channel of the scanout buffer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BitDepth {
+    #[default]
+    Eight,
+    /// 10 bpc (`XRGB2101010`), falling back to 8 where the driver, plane or
+    /// link can't carry it.
+    Ten,
 }
 
 /// Which corner of the screen to bind a hot-corner action to.

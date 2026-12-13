@@ -138,6 +138,49 @@ pub enum Request {
         scale: f64,
         path: String,
     },
+    /// Read and change settings through the settings layer (`settings.toml`
+    /// beside `config.toml`); see [`SettingsRequest`].
+    Settings(SettingsRequest),
+    /// Every connected output with its modes, scale (and the suggested one),
+    /// VRR and color depth: what a display settings page needs.
+    Outputs,
+}
+
+/// A [`Request::Settings`] operation. Keys are dotted, as the schema lists
+/// them (`snap.gap`, `input.trackpad.tap_to_click`); an output field is
+/// `outputs.<name>.<field>`, where the name is a connector or a monitor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SettingsRequest {
+    /// Every documented option: key, kind, default and doc.
+    Schema,
+    /// One key's effective value and its source; with no key, every key the
+    /// settings layer sets.
+    Get {
+        #[serde(default)]
+        key: Option<String>,
+    },
+    /// Write a value to the settings layer and apply it. Refused (and nothing
+    /// written) when the key is unknown or the config would reject or warn
+    /// about the value.
+    Set {
+        key: String,
+        value: serde_json::Value,
+    },
+    /// Remove a key from the settings layer, back to config.toml or the default.
+    Reset { key: String },
+    /// Several sets (`value`) and resets (`null`) checked and applied as one
+    /// config, in one reload: a display page's mode, scale and position change
+    /// together. Any refused change refuses them all.
+    Apply { changes: Vec<SettingChange> },
+}
+
+/// One change in a [`SettingsRequest::Apply`]: a value sets the key, `null`
+/// resets it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingChange {
+    pub key: String,
+    #[serde(default)]
+    pub value: Option<serde_json::Value>,
 }
 
 /// What a [`Request::Screenshot`] captures.
@@ -223,7 +266,60 @@ pub enum Response {
         x: f64,
         y: f64,
     },
+    SettingsSchema(Box<syndr::config::schema::Schema>),
+    Setting(syndr::config::layers::Effective),
+    Settings(Vec<syndr::config::layers::Effective>),
+    Outputs(Vec<OutputDetail>),
     Ok,
+}
+
+/// One output in a [`Response::Outputs`] reply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputDetail {
+    /// Connector name, e.g. `HDMI-A-1`.
+    pub name: String,
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+    /// `[[outputs]] name` values that select this monitor on any port, most
+    /// specific first.
+    pub identities: Vec<String>,
+    /// The `name` of the `[[outputs]]` entry this output follows now (a
+    /// connector or a monitor identity), `None` when none or only `"*"`
+    /// matches. Settings apps write `outputs.<config_entry>.<field>` so a
+    /// change extends that entry instead of shadowing it with a new one.
+    pub config_entry: Option<String>,
+    /// Physical size in millimetres, `[0, 0]` when unknown.
+    pub size_mm: [i32; 2],
+    pub ppi: Option<f64>,
+    pub modes: Vec<ModeDetail>,
+    pub scale: f64,
+    /// A starting scale from the pixel density (see `syndr::scale`).
+    pub suggested_scale: f64,
+    /// The output's size in logical pixels (mode / scale, after transform).
+    pub logical_size: [i32; 2],
+    /// Top-left in the global output layout.
+    pub position: [i32; 2],
+    pub transform: String,
+    /// `"supported"`, `"requires-modeset"`, `"unsupported"`, or `None` before
+    /// the backend has asked the connector (or on the nested backend).
+    pub vrr_support: Option<String>,
+    /// The configured mode: `off`, `on` or `fullscreen`.
+    pub vrr_mode: String,
+    pub vrr_active: bool,
+    /// The configured bits per channel, 8 or 10.
+    pub bit_depth: u8,
+    /// The DRM format the scanout buffer actually uses, e.g. `XRGB2101010`.
+    pub scanout_format: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModeDetail {
+    pub width: i32,
+    pub height: i32,
+    pub refresh_mhz: i32,
+    pub preferred: bool,
+    pub current: bool,
 }
 
 /// The result of a request: `Ok(Response)` or a human-readable error string.

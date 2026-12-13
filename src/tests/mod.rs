@@ -57,6 +57,7 @@ mod ipc_bounds;
 mod ipc_cursor;
 mod ipc_focus;
 mod ipc_placed_only;
+mod ipc_settings;
 mod ipc_socket;
 mod layer_bindings;
 mod layer_destroy_focus;
