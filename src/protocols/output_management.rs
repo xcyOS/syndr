@@ -32,6 +32,10 @@ pub struct OutputHeadState {
     pub position: (i32, i32),
     pub transform: Transform,
     pub scale: f64,
+    /// `false` for a connected monitor kept dark: the head is listed so a
+    /// client can switch it back on, with no current mode or position.
+    pub enabled: bool,
+    pub adaptive_sync: bool,
 }
 
 pub struct ModeInfo {
@@ -50,6 +54,7 @@ pub struct RequestedHeadConfig {
     pub position: Option<(i32, i32)>,
     pub transform: Option<Transform>,
     pub scale: Option<f64>,
+    pub adaptive_sync: Option<bool>,
 }
 
 struct ClientData {
@@ -221,15 +226,26 @@ fn send_new_head<D>(
         wl_modes.push(wl_mode);
     }
 
-    head.enabled(1);
-    if let Some(idx) = state.current_mode_index
-        && let Some(wl_mode) = wl_modes.get(idx)
-    {
-        head.current_mode(wl_mode);
+    // The protocol sends current mode, position, transform and scale only for
+    // an enabled head.
+    head.enabled(i32::from(state.enabled));
+    if state.enabled {
+        if let Some(idx) = state.current_mode_index
+            && let Some(wl_mode) = wl_modes.get(idx)
+        {
+            head.current_mode(wl_mode);
+        }
+        head.position(state.position.0, state.position.1);
+        head.transform(transform_to_wl(state.transform));
+        head.scale(state.scale);
+        if head.version() >= zwlr_output_head_v1::EVT_ADAPTIVE_SYNC_SINCE {
+            head.adaptive_sync(if state.adaptive_sync {
+                zwlr_output_head_v1::AdaptiveSyncState::Enabled
+            } else {
+                zwlr_output_head_v1::AdaptiveSyncState::Disabled
+            });
+        }
     }
-    head.position(state.position.0, state.position.1);
-    head.transform(transform_to_wl(state.transform));
-    head.scale(state.scale);
 
     client_data
         .heads
@@ -428,6 +444,7 @@ where
                         position: None,
                         transform: None,
                         scale: None,
+                        adaptive_sync: None,
                     },
                 );
                 data_init.init(id, ConfigHeadData::Ok(output_name.clone(), conf.clone()));
@@ -466,6 +483,7 @@ where
                         position: None,
                         transform: None,
                         scale: None,
+                        adaptive_sync: None,
                     },
                 );
             }
@@ -486,12 +504,6 @@ where
                     );
                     return;
                 };
-
-                // Output disable is still out of scope; mode changes go through.
-                if heads.values().any(|cfg| !cfg.enabled) {
-                    conf.failed();
-                    return;
-                }
 
                 let configs: Vec<RequestedHeadConfig> = heads.into_values().collect();
                 if state.apply_output_config(configs) {
@@ -518,10 +530,11 @@ where
                     return;
                 };
 
-                // Test reply for mode changes is optimistic — the actual
-                // atomic-test commit happens in the backend, not here. Clients
-                // that need ground truth must observe state changes after Apply.
-                if heads.values().any(|cfg| !cfg.enabled) {
+                // Test reply is optimistic — the actual atomic-test commit
+                // happens in the backend, not here. Clients that need ground
+                // truth must observe state changes after Apply. A configuration
+                // that would leave no monitor lit is refused already here.
+                if heads.values().all(|cfg| !cfg.enabled) {
                     conf.failed();
                 } else {
                     conf.succeeded();
@@ -601,8 +614,11 @@ where
             zwlr_output_configuration_head_v1::Request::SetScale { scale } if scale > 0.0 => {
                 head_cfg.scale = Some(scale);
             }
-            zwlr_output_configuration_head_v1::Request::SetAdaptiveSync { .. } => {
-                // VRR not supported
+            zwlr_output_configuration_head_v1::Request::SetAdaptiveSync {
+                state: WEnum::Value(state),
+            } => {
+                head_cfg.adaptive_sync =
+                    Some(state == zwlr_output_head_v1::AdaptiveSyncState::Enabled);
             }
             _ => {}
         }

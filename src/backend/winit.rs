@@ -99,6 +99,8 @@ pub fn init_winit(
                 position: (0, 0),
                 transform: Transform::Flipped180,
                 scale: 1.0,
+                enabled: true,
+                adaptive_sync: false,
             },
         );
         syndr::protocols::output_management::notify_changes::<crate::state::Syndr>(

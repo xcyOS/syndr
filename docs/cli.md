@@ -72,6 +72,7 @@ syndr msg --json focus --id 5
 | [`debug-counters`](#syndr-msg-debug-counters) | Print internal collection sizes for leak diagnosis (unstable keys) |
 | [`settings`](#syndr-msg-settings) | Read and change settings without editing config.toml |
 | [`outputs`](#syndr-msg-outputs) | List the outputs with their modes, scale and suggested scale, pixel density, VRR and color depth |
+| [`output`](#syndr-msg-output) | Switch a connected monitor on or off without unplugging it |
 
 #### `syndr msg state`
 
@@ -594,8 +595,25 @@ List the outputs with their modes, scale and suggested scale, pixel density, VRR
 
 `identities` lists the `[[outputs]] name` values that select the monitor on any port.
 
-`--json` reply: `{"Ok":{"Outputs":[{"name":"HDMI-A-1","model":"..","modes":[..],"scale":1.25,"suggested_scale":1.25,"vrr_mode":"fullscreen",..}]}}`.
+`--json` reply: `{"Ok":{"Outputs":[{"name":"HDMI-A-1","enabled":true,"model":"..","modes":[..],"scale":1.25,"suggested_scale":1.25,"vrr_mode":"fullscreen",..}]}}`. A monitor that is off is listed with `"enabled":false`.
 
 ```bash
 syndr msg --json outputs
+```
+
+#### `syndr msg output`
+
+```
+syndr msg output <NAME> <POWER>
+```
+
+Switch a connected monitor on or off without unplugging it.
+
+Off takes it out of the layout as an unplug does (its windows move to the others) and frees its CRTC, so the other monitors keep their full bandwidth and VRR range: park a slow second screen while a game runs on the fast one. The choice lasts until changed, a reload keeps it unless that output's `enabled` in the config changed, and the last lit monitor can't be switched off. `[[outputs]] enabled = false` makes it the default.
+
+- `<NAME>` — Connector name, as `syndr msg outputs` lists it (e.g. `DP-2`)
+
+```bash
+syndr msg output DP-2 off
+syndr msg output DP-2 toggle
 ```

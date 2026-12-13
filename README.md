@@ -220,8 +220,10 @@ variable refresh rate (`vrr = "off" | "on" | "fullscreen"`) and 10-bit colour (`
 `[[outputs]]` entry may name the connector (`DP-1`) or the monitor itself (`"make model serial"`, as the
 startup log prints it), so a profile follows the screen to any port. Explicit sync
 (`linux-drm-syncobj-v1`, `[backend] explicit_sync`) is on where the driver supports it, which keeps
-NVIDIA free of the old implicit-sync stutter. See `[[outputs]]` and `[backend]` in
-[docs/config.md](docs/config.md).
+NVIDIA free of the old implicit-sync stutter. A monitor can also be switched off without unplugging it
+(`enabled = false`, `syndr msg output DP-2 toggle` or `wlr-randr --off`): its windows move to the others
+and its CRTC is freed, so a slow side screen can be parked while a game runs with VRR on the fast one.
+See `[[outputs]]` and `[backend]` in [docs/config.md](docs/config.md).
 
 <details><summary><b>Multi-monitor bindings</b></summary>
 

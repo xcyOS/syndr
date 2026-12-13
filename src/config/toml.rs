@@ -464,6 +464,7 @@ pub(super) struct OutputRuleFile {
     pub outer_gap: Option<f64>,
     pub vrr: Option<String>,
     pub bit_depth: Option<u32>,
+    pub enabled: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Default)]

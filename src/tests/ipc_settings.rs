@@ -201,5 +201,10 @@ fn the_schema_reply_lists_documented_options() {
         panic!("no schema")
     };
     assert!(schema.settings.iter().any(|s| s.key == "snap.gap"));
-    assert!(schema.output_fields.iter().any(|f| f.field == "scale"));
+    for field in ["scale", "vrr", "bit_depth", "enabled"] {
+        assert!(
+            schema.output_fields.iter().any(|f| f.field == field),
+            "{field}"
+        );
+    }
 }

@@ -171,6 +171,22 @@ mode into a whole logical size; `outputs` reports the scale in effect beside a
 `config_entry` the output follows now: write under that name so a change
 extends the entry instead of shadowing it.
 
+### Monitors on and off
+
+`output <name> on|off|toggle` keeps a connected monitor dark without
+unplugging it: it leaves the layout the way an unplugged one does (its windows
+move to the monitors still on) and its CRTC is freed, so the others keep their
+full link bandwidth and VRR range. That is the way to park a slow side monitor
+while a game runs fullscreen on the fast one, for example from a keybinding:
+`"mod+alt+p" = "spawn syndr msg output DP-2 toggle"`. The last monitor that
+is on is never switched off. On the wire it is
+`{"OutputPower":{"name":"DP-2","power":"toggle"}}`. A monitor that is off stays
+in the `outputs` reply with `"enabled":false`, its modes and no current mode, so a
+settings page can offer to light it again. `wlr-randr --output DP-2 --off` and
+`--on` do the same through wlr-output-management, and `--adaptive-sync
+enabled|disabled` switches VRR. A runtime choice lasts until the output's
+`enabled` or `vrr` value in the config changes, or a settings app writes it.
+
 ### Subscribing to changes
 
 `subscribe` turns the connection into a live feed instead of polling: one event
@@ -239,6 +255,7 @@ A window can be targeted by a **selector**: a JSON number is its stable `id`
 | bookmark          | `{"Bookmark":{}}` (list) / `{"Bookmark":{"name":"home"}}` (get) / `{"Bookmark":{"name":"home","to":[0,0]}}` (set) / `{"Bookmark":{"name":"home","delete":true}}` (delete) |
 | screenshot        | `{"Screenshot":{"target":"Viewport","scale":1.0,"path":"/abs/shot.png"}}` (all three fields required; `path` must be absolute) |
 | screenshot target | `"Viewport"` / `"All"` / `{"Window":{}}` / `{"Window":{"window":5}}` (selector optional) / `{"Region":{"x":0,"y":0,"w":640,"h":480,"from_screen":false}}` (all five required) |
+| output power      | `{"OutputPower":{"name":"DP-2","power":"off"}}` (`on` / `off` / `toggle`)         |
 | state             | `"State"`                                                                           |
 | bindings          | `"Bindings"`                                                                        |
 | subscribe         | `"Subscribe"`                                                                       |

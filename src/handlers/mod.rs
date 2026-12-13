@@ -1113,8 +1113,63 @@ impl OutputManagementHandler for Syndr {
             new_position: Option<smithay::utils::Point<i32, smithay::utils::Logical>>,
         }
         let mut staged: Vec<Staged> = Vec::with_capacity(configs.len());
+        // (connector, on): monitors switched off or back on by this Apply.
+        let mut power: Vec<(String, bool)> = Vec::new();
+        let mut vrr: Vec<(String, syndr::config::VrrMode)> = Vec::new();
+
+        let lit = |name: &str| self.space.outputs().any(|o| o.name() == name);
+        if configs.iter().any(|c| c.enabled != lit(&c.output_name)) && !is_udev {
+            tracing::warn!("Switching outputs on or off is not supported on the winit backend");
+            return false;
+        }
+        if !configs.iter().any(|c| c.enabled) {
+            return false;
+        }
 
         for cfg in &configs {
+            if !cfg.enabled {
+                if !lit(&cfg.output_name)
+                    && !self
+                        .idle_connectors
+                        .iter()
+                        .any(|c| c.name == cfg.output_name)
+                {
+                    return false;
+                }
+                power.push((cfg.output_name.clone(), false));
+                continue;
+            }
+            if !lit(&cfg.output_name) {
+                // Back on: it lights with its configured mode and scale; the
+                // rest of this head's request has no output to apply to yet.
+                if !self
+                    .idle_connectors
+                    .iter()
+                    .any(|c| c.name == cfg.output_name)
+                {
+                    return false;
+                }
+                power.push((cfg.output_name.clone(), true));
+                continue;
+            }
+            // A client echoing the state it was sent changes nothing: only a
+            // request that differs from what the head reported overrides the
+            // configured mode (so `vrr = "fullscreen"` survives a re-apply).
+            let reported = self
+                .space
+                .outputs()
+                .find(|o| o.name() == cfg.output_name)
+                .is_some_and(|o| crate::state::output_hw::output_hardware(o).vrr_active.get());
+            if let Some(on) = cfg.adaptive_sync.filter(|&on| on != reported) {
+                vrr.push((
+                    cfg.output_name.clone(),
+                    if on {
+                        syndr::config::VrrMode::On
+                    } else {
+                        syndr::config::VrrMode::Off
+                    },
+                ));
+            }
             let Some(output) = self
                 .space
                 .outputs()
@@ -1183,6 +1238,15 @@ impl OutputManagementHandler for Syndr {
         }
 
         // Phase 2: commit. Validation already succeeded for every head.
+        for (name, on) in power {
+            self.output_power_overrides.insert(name, on);
+            self.pending_enable_check = true;
+        }
+        for (name, mode) in vrr {
+            if self.output_vrr(&name) != mode {
+                self.vrr_overrides.insert(name, mode);
+            }
+        }
         for s in staged {
             if let Some(intent) = s.mode_intent {
                 self.pending_mode_changes

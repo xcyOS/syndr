@@ -299,6 +299,18 @@ pub(crate) fn dispatch(request: Request, state: &mut Syndr) -> Reply {
         } => cmd_screenshot(&target, scale, &path, state),
         Request::Settings(request) => settings::cmd_settings(request, state),
         Request::Outputs => settings::cmd_outputs(state),
+        Request::OutputPower { name, power } => {
+            use crate::state::output_power::PowerRequest;
+            let request = match power {
+                protocol::OutputPower::On => PowerRequest::On,
+                protocol::OutputPower::Off => PowerRequest::Off,
+                protocol::OutputPower::Toggle => PowerRequest::Toggle,
+            };
+            match state.request_output_power(&name, request) {
+                Ok(_) => Ok(Response::Ok),
+                Err(e) => Err(e),
+            }
+        }
     }
 }
 

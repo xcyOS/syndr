@@ -118,6 +118,10 @@ const EXAMPLES: &[(&str, &[&str])] = &[
         ],
     ),
     ("syndr msg outputs", &["syndr msg --json outputs"]),
+    (
+        "syndr msg output",
+        &["syndr msg output DP-2 off", "syndr msg output DP-2 toggle"],
+    ),
     ("syndr msg layout", &["syndr msg layout --short"]),
     ("syndr msg cursor", &["syndr msg --json cursor"]),
     (
