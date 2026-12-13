@@ -309,6 +309,8 @@ unless you pass `--session-file <path>`.
 > [!TIP]
 > On xcyOS and Void (runit), `syndr-session` runs syndr directly inside a D-Bus session and logs go to stderr (the display manager or `xcyos-session` keeps them). It joins the bus of Turnstile's dbus user service when that one answers at `$XDG_RUNTIME_DIR/bus`, and starts its own otherwise. Seat and power go through elogind (`loginctl poweroff`, `loginctl suspend`), so nothing in the session needs systemd, and syndr starts the XDG autostart entries itself (`xdg_autostart`), which a systemd generator would do elsewhere. On a systemd distro, `make install SYSTEMD=1` installs the user units and the session then runs as `syndr.service`: view logs with `journalctl --user -u syndr.service`.
 
+> **Hybrid graphics:** syndr drives the system's primary GPU unless the session pins another: `SYNDR_DRM_DEVICE=/dev/dri/cardN`, or the first entry of `WLR_DRM_DEVICES` / `AQ_DRM_DEVICES` (what `xcy gpu mode performance` sets). A pinned GPU without a connected display falls back to the others.
+
 ### Optional runtime dependencies
 
 Each of these enables or improves a feature:

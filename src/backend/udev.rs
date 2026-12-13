@@ -636,12 +636,23 @@ pub fn init_udev(
         tracing::info!("System primary GPU: {}", p.display());
     }
 
-    // Build ordered candidate list: primary GPU first, then all others.
+    let pinned_gpu = syndr::gpu_pin::pinned(|v| std::env::var(v).ok());
+    if let Some(ref p) = pinned_gpu {
+        tracing::info!(
+            "Pinned GPU (SYNDR_DRM_DEVICE / WLR_DRM_DEVICES): {}",
+            p.display()
+        );
+    }
+
+    // Build ordered candidate list: the pinned GPU, then the primary, then all
+    // others. A pin that has no connected display still falls through.
     // On hybrid graphics (iGPU + dGPU), the "primary" GPU may not have
     // the display outputs, so we fall back to other devices.
     let gpu_paths: Vec<PathBuf> = {
-        let mut paths = Vec::new();
-        if let Some(ref p) = primary_gpu_path {
+        let mut paths: Vec<PathBuf> = pinned_gpu.iter().cloned().collect();
+        if let Some(ref p) = primary_gpu_path
+            && !paths.contains(p)
+        {
             paths.push(p.clone());
         }
         for (_dev_id, path) in udev_backend.device_list() {
