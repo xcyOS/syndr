@@ -47,19 +47,23 @@ Default: `[]`
 
 Commands run at startup, each through sh -c.
 
-A systemd session (syndr-session or a display manager) also starts XDG autostart entries. To skip one, copy its .desktop file into ~/.config/autostart and add Hidden=true. To skip them all (needs root, and applies to every user and desktop on the machine):
-
-```text
-sudo mkdir -p /etc/systemd/user-generators
-sudo ln -s /dev/null /etc/systemd/user-generators/systemd-xdg-autostart-generator
-systemctl --user daemon-reload
-```
-
 **Example:**
 
 ```toml
 autostart = ["waybar", "swaync"]
 ```
+
+### `xdg_autostart`
+
+Default: `"auto"`
+
+XDG autostart entries (~/.config/autostart, /etc/xdg/autostart). To skip one, copy its .desktop file into ~/.config/autostart and add Hidden=true.
+
+- `"auto"` — syndr starts them, unless systemd is the init: there its generator does (runit on Void and xcyOS, OpenRC: syndr)
+- `"on"` — syndr starts them, also under systemd
+- `"off"` — nobody here does (a session script or shell of your own does)
+
+Read at startup.
 
 ## `[session]`
 

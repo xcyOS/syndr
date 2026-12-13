@@ -506,10 +506,6 @@ it doubles as a starting point for other bring-it-here tools.
 
 The binding finds `syndr-summon` on the session's `PATH`: copy the script
 from `extras/scripts/` to a directory on it, or write its full path instead.
-`extras/install.sh` puts it in `~/.config/syndr/scripts/` as part of the full
-example setup, which replaces `config.toml`, `scripts/`, `quickshell/` and
-`wallpapers/` in `~/.config/syndr/` and the fuzzel and swaync themes, backing
-up the old ones first.
 
 ### Suppress a stray window titled "winit window"
 

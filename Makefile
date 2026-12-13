@@ -2,7 +2,6 @@ PREFIX ?= /usr/local
 BINDIR = $(PREFIX)/bin
 DATADIR = $(PREFIX)/share
 LIBDIR = $(PREFIX)/lib
-SYSCONFDIR ?= /etc
 # systemd user units are opt-in: xcyOS and Void run the session under runit
 # (syndr-session, or xcyos-session syndr). `make install SYSTEMD=1` adds them.
 SYSTEMD ?= 0
@@ -23,8 +22,7 @@ install:
 		install -Dm644 resources/syndr.service $(DESTDIR)$(LIBDIR)/systemd/user/syndr.service; \
 		install -Dm644 resources/syndr-shutdown.target $(DESTDIR)$(LIBDIR)/systemd/user/syndr-shutdown.target; \
 	fi
-	rm -f $(DESTDIR)$(SYSCONFDIR)/syndr/config.toml
-	install -Dm644 config.reference.toml $(DESTDIR)$(SYSCONFDIR)/syndr/config.reference.toml
+	install -Dm644 config.reference.toml $(DESTDIR)$(DATADIR)/syndr/config.reference.toml
 	for f in extras/wallpapers/*.glsl extras/wallpapers/*/*.glsl; do \
 		[ -e "$$f" ] || continue; \
 		rel=$${f#extras/wallpapers/}; \
@@ -39,4 +37,3 @@ uninstall:
 	rm -f $(DESTDIR)$(LIBDIR)/systemd/user/syndr.service
 	rm -f $(DESTDIR)$(LIBDIR)/systemd/user/syndr-shutdown.target
 	rm -rf $(DESTDIR)$(DATADIR)/syndr
-	rm -rf $(DESTDIR)$(SYSCONFDIR)/syndr

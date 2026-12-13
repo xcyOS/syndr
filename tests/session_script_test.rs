@@ -123,12 +123,30 @@ fn a_dead_bus_socket_is_not_joined() {
 }
 
 /// Power actions go through logind's own client: elogind's loginctl on Void,
-/// systemd-logind's on systemd distributions; systemctl exists only on the latter.
+/// systemd-logind's on systemd distributions; systemctl exists only on the
+/// latter. Nothing shipped outside the session script's systemd branch and
+/// the opt-in units calls it.
 #[test]
-fn shipped_extras_never_call_systemctl() {
+fn shipped_files_never_call_systemctl() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for f in ["extras/config.toml", "extras/quickshell/PowerMenu.qml"] {
-        let text = fs::read_to_string(root.join(f)).unwrap();
-        assert!(!text.contains("systemctl"), "{f} calls systemctl");
+    let mut files = vec![root.join("config.reference.toml")];
+    for d in ["extras/scripts", "resources"] {
+        for e in fs::read_dir(root.join(d)).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".service") && !name.ends_with(".target") && name != "syndr-session"
+            {
+                files.push(e.path());
+            }
+        }
+    }
+    for f in files {
+        let Ok(text) = fs::read_to_string(&f) else {
+            continue;
+        };
+        assert!(
+            !text.contains("systemctl"),
+            "{} calls systemctl",
+            f.display()
+        );
     }
 }

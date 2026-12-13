@@ -19,6 +19,9 @@ pub(super) struct ConfigFile {
     pub effects: EffectsFileConfig,
     pub backend: BackendFileConfig,
     pub autostart: Option<Vec<String>>,
+    /// Start XDG autostart entries: `"auto"` (default: unless systemd is the
+    /// init), `"on"` or `"off"`.
+    pub xdg_autostart: Option<String>,
     pub bindings: BindingsFileConfig,
     pub keybindings: Option<HashMap<String, String>>,
     pub mouse: MouseFileConfig,

@@ -9,3 +9,4 @@ pub mod session;
 pub mod stage;
 pub mod text;
 pub mod window_ext;
+pub mod xdg_autostart;
