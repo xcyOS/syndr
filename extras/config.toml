@@ -56,7 +56,7 @@ anchors = [[0, 0]]
 "XF86MonBrightnessDown" = "spawn swayosd-client --brightness lower"
 # Screenshot the focused window straight to the clipboard.
 "ctrl+print" = "spawn syndr msg screenshot window -o - | wl-copy"
-"mod+alt+shift+q" = "exec systemctl poweroff"
+"mod+alt+shift+q" = "exec loginctl poweroff"
 
 # The home dashboard, pinned at the canvas origin. `position` is the window
 # center (Y-up).
