@@ -43,6 +43,10 @@ pub enum Request {
     /// field name. A debug/introspection endpoint — the keys are unstable
     /// implementation detail, not a compatibility surface.
     DebugCounters,
+    /// Why outputs were marked dirty and how many frames followed, since the
+    /// previous `RedrawStats` request (or start-up); each request resets the
+    /// counts. Introspection: cause names are implementation detail.
+    RedrawStats,
     /// Switches the connection to push mode: after the `Ok` reply the server
     /// writes one [`Event`] line immediately and another on every rendered frame
     /// while state keeps changing. The ~10 Hz throttle governs only the state
@@ -226,6 +230,25 @@ pub enum ScreenshotTarget {
     },
 }
 
+/// Redraw causes over a window of time; see [`Request::RedrawStats`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RedrawReport {
+    pub seconds: f64,
+    /// Frames that drew and were queued for the screen.
+    pub frames: u64,
+    /// Render passes that found nothing changed.
+    pub empty_frames: u64,
+    pub causes: BTreeMap<String, u64>,
+    /// The surfaces whose commits marked outputs dirty, busiest first.
+    pub committers: Vec<RedrawCommitter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RedrawCommitter {
+    pub name: String,
+    pub commits: u64,
+}
+
 /// A successful reply payload. Pairs with [`Request`] variants.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Response {
@@ -248,6 +271,7 @@ pub enum Response {
     /// reply variant. Serde-transparent, so the wire shape is unchanged.
     State(Box<StateInfo>),
     DebugCounters(BTreeMap<String, usize>),
+    RedrawStats(RedrawReport),
     Bindings(BindingsInfo),
     Focused(Option<FocusedWindow>),
     /// Visible-frame center, Y-up coordinates.
@@ -596,6 +620,7 @@ mod tests {
             Request::State,
             Request::Bindings,
             Request::DebugCounters,
+            Request::RedrawStats,
             Request::Subscribe,
             Request::Focus(None),
             Request::Focus(Some(WindowSelector::AppId("alacritty".into()))),
@@ -908,6 +933,18 @@ mod tests {
                     .into_iter()
                     .collect(),
             )),
+            Ok(Response::RedrawStats(RedrawReport {
+                seconds: 10.0,
+                frames: 600,
+                empty_frames: 2,
+                causes: [("commit_window".to_string(), 600u64)]
+                    .into_iter()
+                    .collect(),
+                committers: vec![RedrawCommitter {
+                    name: "window steam".into(),
+                    commits: 600,
+                }],
+            })),
             Ok(Response::Focused(None)),
             Ok(Response::Focused(Some(FocusedWindow {
                 id: 5,

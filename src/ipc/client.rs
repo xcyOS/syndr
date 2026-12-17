@@ -316,6 +316,13 @@ pub enum Msg {
     ///
     /// `--json` reply: `{"Ok":{"DebugCounters":{"decorations":2,"stage_entries":2}}}`.
     DebugCounters,
+    /// Print why outputs were redrawn since the last call, then reset.
+    ///
+    /// Run it once, wait, run it again: the second report covers the wait. An
+    /// idle desktop should show almost no frames; one that keeps composing
+    /// names the cause (a client committing, an animated cursor, a background
+    /// tick) and the busiest committing surfaces. Cause names are unstable.
+    RedrawStats,
     /// Read and change settings without editing config.toml.
     ///
     /// Changes go to `settings.toml` beside `config.toml`, which is merged over
@@ -588,6 +595,7 @@ fn to_request(msg: &Msg) -> Result<Request, String> {
         Msg::State => Request::State,
         Msg::Bindings => Request::Bindings,
         Msg::DebugCounters => Request::DebugCounters,
+        Msg::RedrawStats => Request::RedrawStats,
         Msg::Subscribe => Request::Subscribe,
         Msg::Outputs => Request::Outputs,
         Msg::Output { name, power } => Request::OutputPower {
@@ -935,7 +943,39 @@ fn print_response(out: &mut impl Write, response: Response) -> std::io::Result<(
             }
             Ok(())
         }
+        Response::RedrawStats(report) => print_redraw_stats(out, &report),
     }
+}
+
+fn print_redraw_stats(
+    out: &mut impl Write,
+    report: &super::protocol::RedrawReport,
+) -> std::io::Result<()> {
+    let per_second = |n: u64| n as f64 / report.seconds.max(0.001);
+    writeln!(
+        out,
+        "over {:.1} s: {} frames ({:.1}/s), {} empty",
+        report.seconds,
+        report.frames,
+        per_second(report.frames),
+        report.empty_frames
+    )?;
+    for (cause, n) in &report.causes {
+        writeln!(out, "  {cause}: {n} ({:.1}/s)", per_second(*n))?;
+    }
+    if !report.committers.is_empty() {
+        writeln!(out, "busiest committers:")?;
+        for c in &report.committers {
+            writeln!(
+                out,
+                "  {}: {} ({:.1}/s)",
+                c.name,
+                c.commits,
+                per_second(c.commits)
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn print_bindings(out: &mut impl Write, info: &BindingsInfo) -> std::io::Result<()> {

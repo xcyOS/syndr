@@ -70,6 +70,7 @@ syndr msg --json focus --id 5
 | [`action`](#syndr-msg-action) | Run a config action, e.g. `action close-window`, `action switch-layout next` |
 | [`screenshot`](#syndr-msg-screenshot) | Capture a canvas PNG. With no subcommand, captures the active output's current view of the canvas |
 | [`debug-counters`](#syndr-msg-debug-counters) | Print internal collection sizes for leak diagnosis (unstable keys) |
+| [`redraw-stats`](#syndr-msg-redraw-stats) | Print why outputs were redrawn since the last call, then reset |
 | [`settings`](#syndr-msg-settings) | Read and change settings without editing config.toml |
 | [`outputs`](#syndr-msg-outputs) | List the outputs with their modes, scale and suggested scale, pixel density, VRR and color depth |
 | [`output`](#syndr-msg-output) | Switch a connected monitor on or off without unplugging it |
@@ -491,6 +492,21 @@ Keys are internal field names and change between releases; don't script against 
 
 ```bash
 syndr msg debug-counters
+```
+
+#### `syndr msg redraw-stats`
+
+```
+syndr msg redraw-stats
+```
+
+Print why outputs were redrawn since the last call, then reset.
+
+Run it once, wait, run it again: the second report covers the wait. An idle desktop should show almost no frames; one that keeps composing names the cause (a client committing, an animated cursor, a background tick) and the busiest committing surfaces. Cause names are unstable.
+
+```bash
+syndr msg redraw-stats
+syndr msg redraw-stats
 ```
 
 #### `syndr msg settings`

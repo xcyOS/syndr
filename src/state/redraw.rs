@@ -10,10 +10,17 @@ use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point};
 
+use super::redraw_stats::RedrawCause;
 use super::{Syndr, output_logical_size, output_state};
 
 impl Syndr {
     pub fn mark_all_dirty(&mut self) {
+        self.redraw_stats.cause(RedrawCause::MarkAll);
+        self.mark_outputs_dirty();
+    }
+
+    /// [`Self::mark_all_dirty`] for a caller that has counted its own cause.
+    pub(crate) fn mark_outputs_dirty(&mut self) {
         self.redraws_needed.clone_from(&self.active_outputs);
     }
 
@@ -63,6 +70,7 @@ impl Syndr {
             chrome_bbox.loc.y -= margin;
             chrome_bbox.size.w += 2 * margin;
             chrome_bbox.size.h += 2 * margin;
+            let mut shown = false;
             for output in self.space.outputs() {
                 let (cam, zoom) = {
                     let os = output_state(output);
@@ -72,7 +80,11 @@ impl Syndr {
                 let visible = syndr::canvas::visible_canvas_rect(cam, viewport, zoom);
                 if visible.overlaps(chrome_bbox) {
                     self.redraws_needed.insert(output.clone());
+                    shown = true;
                 }
+            }
+            if shown {
+                self.redraw_stats.commit(RedrawCause::CommitWindow, &root);
             }
             return;
         }
@@ -91,6 +103,7 @@ impl Syndr {
                 Some(bbox)
             });
         if let Some(widget_bbox) = widget_bbox {
+            let mut shown = false;
             for output in self.space.outputs() {
                 let (cam, zoom) = {
                     let os = output_state(output);
@@ -100,7 +113,11 @@ impl Syndr {
                 let visible = syndr::canvas::visible_canvas_rect(cam, viewport, zoom);
                 if visible.overlaps(widget_bbox) {
                     self.redraws_needed.insert(output.clone());
+                    shown = true;
                 }
+            }
+            if shown {
+                self.redraw_stats.commit(RedrawCause::CommitWidget, &root);
             }
             return;
         }
@@ -111,6 +128,7 @@ impl Syndr {
                 .is_some();
             if hit {
                 self.redraws_needed.insert(output.clone());
+                self.redraw_stats.commit(RedrawCause::CommitLayer, &root);
                 return;
             }
         }
@@ -122,10 +140,46 @@ impl Syndr {
             .map(|(o, _)| o.clone())
         {
             self.redraws_needed.insert(output);
+            self.redraw_stats.commit(RedrawCause::CommitLock, &root);
             return;
         }
 
-        self.mark_all_dirty();
+        self.redraw_stats
+            .commit(RedrawCause::CommitUnresolved, &root);
+        self.mark_outputs_dirty();
+    }
+
+    /// What `syndr msg redraw-stats` calls a committing root surface.
+    pub(crate) fn surface_label(&self, root: &WlSurface) -> String {
+        use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
+        use syndr::window_ext::WindowExt;
+
+        if let Some(window) = self.window_for_surface(root) {
+            let id = window.app_id_or_class().unwrap_or_else(|| "?".into());
+            return format!("window {id}");
+        }
+        if let Some(cl) = self
+            .canvas_layers
+            .iter()
+            .find(|cl| cl.surface.wl_surface() == root)
+        {
+            return format!("widget {}", cl.surface.namespace());
+        }
+        for output in self.space.outputs() {
+            if let Some(layer) =
+                layer_map_for_output(output).layer_for_surface(root, WindowSurfaceType::ALL)
+            {
+                return format!("layer {}", layer.namespace());
+            }
+        }
+        if self
+            .lock_surfaces
+            .iter()
+            .any(|(_, ls)| ls.wl_surface() == root)
+        {
+            return "lock".into();
+        }
+        "surface (unmapped, popup or drag icon)".into()
     }
 
     pub fn output_has_active_animations(&self, output: &Output) -> bool {
@@ -234,9 +288,7 @@ impl Syndr {
             .outputs()
             .any(|o| self.output_has_active_animations(o))
             || self.held_action.is_some()
-            || self.cursor.exec_cursor_show_at.is_some()
-            || self.cursor.exec_cursor_deadline.is_some()
-            || self.cursor.is_animated()
+            || self.cursor_redraw_due()
             || self.window_animations.is_active()
             || !self.closing_snapshots.is_empty()
             || !self.standin_fades.is_empty()

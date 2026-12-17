@@ -37,6 +37,7 @@ mod night_light;
 mod placement;
 mod recenter;
 mod redraw;
+pub(crate) mod redraw_stats;
 mod relaunch;
 mod reload;
 mod render_cache;
@@ -54,6 +55,8 @@ mod window_frame;
 mod window_lifecycle;
 pub use adoption::{AdoptOrigin, DeferredAdopt, RevealCause};
 pub use cluster_snapshot::{ClusterMember, ClusterResizeSnapshot};
+#[cfg(test)]
+pub use cursor::CursorFrames;
 pub use cursor::CursorState;
 use edge_pan::EdgePanDelay;
 pub(crate) use edge_pan::{cursor_edge_pan_velocity, edge_pan_velocity, layer_map_output_size};
@@ -1210,6 +1213,8 @@ pub struct Syndr {
     /// Outputs whose CRTC is currently active. Universe for [`Self::mark_all_dirty`].
     pub active_outputs: HashSet<Output>,
     pub redraws_needed: HashSet<Output>,
+    /// What marked outputs dirty since the last `syndr msg redraw-stats`.
+    pub redraw_stats: redraw_stats::RedrawStats,
     pub frames_pending: HashSet<crtc::Handle>,
     /// CRTCs whose rejected flip has already armed its one retry, until a flip
     /// lands. Bounds the retry, which would otherwise spin at refresh rate on a

@@ -232,6 +232,7 @@ pub fn init_winit(
             };
             // `None` skips the buffer swap so the host compositor isn't forced
             // to recomposite at 60fps while nothing on screen moves.
+            data.redraw_stats.frame(submit_damage.is_some());
             if let Some(damage) = submit_damage
                 && let Err(err) = backend.submit(Some(&damage))
             {

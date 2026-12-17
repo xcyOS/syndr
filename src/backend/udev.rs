@@ -51,6 +51,7 @@ use crate::backend::gamma::{GammaProps, set_gamma_for_crtc_legacy};
 use crate::input::{PointerDevices, PointerMotionKind, pointer_motion_kind};
 use crate::render::OutputRenderElements;
 use crate::state::Syndr;
+use crate::state::redraw_stats::RedrawCause;
 use syndr::config::OutputMode as ConfigOutputMode;
 
 const SUPPORTED_COLOR_FORMATS: &[Fourcc] = &[
@@ -216,6 +217,7 @@ fn arm_frost_tick(data: &mut Syndr) {
                 .collect();
             for output in data.space.outputs().cloned().collect::<Vec<_>>() {
                 if due.contains(&output.name()) {
+                    data.redraw_stats.cause(RedrawCause::Frost);
                     data.redraws_needed.insert(output);
                 }
             }
@@ -225,6 +227,30 @@ fn arm_frost_tick(data: &mut Syndr) {
         .is_ok()
     {
         data.render.frost_tick_armed = true;
+    }
+}
+
+/// Wake for the cursor's next frame or loading-cursor step: an idle desktop
+/// fires no other event, and the cursor no longer holds the loop at vblank
+/// rate to find out.
+fn arm_cursor_wake(data: &mut Syndr) {
+    if data.cursor.wake_armed {
+        return;
+    }
+    let Some(wait) = data.cursor_next_wake() else {
+        return;
+    };
+    let wait = wait.max(Duration::from_millis(1));
+    if data
+        .loop_handle
+        .insert_source(Timer::from_duration(wait), |_, _, data: &mut Syndr| {
+            data.cursor.wake_armed = false;
+            render_if_needed(data);
+            TimeoutAction::Drop
+        })
+        .is_ok()
+    {
+        data.cursor.wake_armed = true;
     }
 }
 
@@ -300,6 +326,7 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
             }
         }
         arm_frost_tick(data);
+        arm_cursor_wake(data);
         return;
     }
 
@@ -428,6 +455,7 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
             continue;
         }
         if data.output_has_active_animations(&surface.output) {
+            data.redraw_stats.cause(RedrawCause::OutputAnimation);
             data.redraws_needed.insert(surface.output.clone());
         }
         // Chunked-bg with tiles still to upload: keep firing frames until the
@@ -438,6 +466,7 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
             && let Some(cache) = data.render.cached_tile_chunks.get(&surface.output.name())
             && cache.has_pending_loads()
         {
+            data.redraw_stats.cause(RedrawCause::PendingChunks);
             data.redraws_needed.insert(surface.output.clone());
         }
         // Same for chunked shader-bake: refine sharp chunks after pan stops.
@@ -445,17 +474,20 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
             && let Some(cache) = data.render.cached_shader_chunks.get(&surface.output.name())
             && cache.has_pending_bakes()
         {
+            data.redraw_stats.cause(RedrawCause::PendingChunks);
             data.redraws_needed.insert(surface.output.clone());
         }
     }
 
     // Global animations (key repeat, cursor) → every output.
-    if data.held_action.is_some()
-        || data.cursor.exec_cursor_show_at.is_some()
-        || data.cursor.exec_cursor_deadline.is_some()
-        || data.cursor_is_animated()
-    {
-        data.mark_all_dirty();
+    if data.held_action.is_some() {
+        data.redraw_stats.cause(RedrawCause::HeldAction);
+        data.mark_outputs_dirty();
+    } else if data.cursor_redraw_due() {
+        // An animated cursor marks a frame when its image changes (every
+        // 30-100 ms for a theme's wait cursor), not on every vblank.
+        data.redraw_stats.cause(RedrawCause::CursorAnimation);
+        data.mark_outputs_dirty();
     } else if data.render.background_is_animated {
         // An output whose fullscreen window conceals the canvas skips the
         // background entirely, so an animated bg gives it nothing to redraw —
@@ -466,8 +498,13 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
             .filter(|o| data.background_animation_due(&o.name()))
             .cloned()
             .collect();
+        if !dirty.is_empty() {
+            data.redraw_stats.cause(RedrawCause::BackgroundAnimation);
+        }
         data.redraws_needed.extend(dirty);
     }
+
+    arm_cursor_wake(data);
 
     // 4. Foreign toplevel refresh (once per frame, not per-output)
     crate::render::refresh_foreign_toplevels(data);
@@ -2383,6 +2420,7 @@ fn render_frame(
             };
             match queue_result {
                 Ok(()) => {
+                    data.redraw_stats.frame(true);
                     data.frames_pending.insert(crtc);
                     data.rejected_flip_retried.remove(&crtc);
                     if lock_frame {
@@ -2392,6 +2430,7 @@ fn render_frame(
                     }
                 }
                 Err(FrameError::EmptyFrame) => {
+                    data.redraw_stats.frame(false);
                     // No page flip - no real VBlank to wake us. Always arm the
                     // estimated timer so the render gate paces re-renders to the refresh
                     // period; otherwise a dirty-but-unchanged output spins render_frame.

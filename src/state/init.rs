@@ -409,6 +409,7 @@ impl Syndr {
             autostart,
             active_outputs: HashSet::new(),
             redraws_needed: HashSet::new(),
+            redraw_stats: Default::default(),
             frames_pending: HashSet::new(),
             rejected_flip_retried: HashSet::new(),
             estimated_vblank_timers: HashMap::new(),
