@@ -19,7 +19,7 @@ fn local_minute() -> u32 {
 impl Syndr {
     /// Put the night-light temperature due now into every output's gamma
     /// LUT, touching only outputs whose state changed. Runs once a minute,
-    /// after a config reload and when outputs change.
+    /// after a config reload and when an output connects.
     pub fn apply_night_light(&mut self) {
         let want = self.config.night_light.wanted(local_minute());
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();

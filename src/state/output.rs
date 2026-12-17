@@ -242,6 +242,12 @@ impl Syndr {
         // A replug ends a placeholder-only stretch, during which the heartbeat
         // let itself lapse with callbacks still owed.
         crate::render::arm_frame_heartbeat(self);
+
+        // A new CRTC starts on a neutral LUT. Deferred to an idle turn: the
+        // udev hotplug arm still holds the DRM device borrowed here, and the
+        // gamma calls borrow it again.
+        self.loop_handle
+            .insert_idle(|data| data.apply_night_light());
     }
 
     /// Backend-independent disconnect policy for an output. Runs whether the
@@ -332,6 +338,10 @@ impl Syndr {
         // session file until it is retired.
         self.hold_view_for_reconnect(output);
         self.render.remove_output(&output.name());
+        // The LUT went with the CRTC: a replug under the same name must not
+        // read as already corrected (the once-a-minute retain never sees a
+        // last output's placeholder leave, nor a replug inside the minute).
+        self.night_light_shown.remove(&output.name());
         self.lock_surfaces.remove(output);
         self.redraws_needed.remove(output);
         self.stop_awaiting_lock_frame(output);
