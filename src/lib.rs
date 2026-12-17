@@ -4,6 +4,7 @@ pub mod desktop_entry;
 pub mod gpu_pin;
 pub mod layout;
 pub mod legacy_names;
+pub mod night_light;
 pub mod protocols;
 pub mod scale;
 pub mod session;

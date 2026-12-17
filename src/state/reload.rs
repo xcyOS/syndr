@@ -296,6 +296,7 @@ impl Syndr {
         } else {
             self.clear_error(ErrorSource::Config);
         }
+        self.apply_night_light();
         self.mark_all_dirty();
         tracing::info!("Config reloaded");
     }

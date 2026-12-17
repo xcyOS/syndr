@@ -311,6 +311,19 @@
 # animation_speed = 0.5          # window animation lerp factor (1 = instant)
 # animation_scale = 0.95         # open/close grow/shrink amplitude (1 = fade only)
 
+[night_light]
+# # A warmer screen at night, built in: syndr writes the CRTC gamma LUT itself,
+# # so no wlsunset or gammastep runs. A gamma-control client (wlsunset, a
+# # calibration tool) still wins on the outputs it holds. Settings apps
+# # (yarro, `xcy nightlight`) set these through `syndr msg settings`.
+# enabled = false
+# # Colour temperature at night in kelvin, 1000-6500 (6500 = no change).
+# temperature = 4000
+# # Local times the night starts and ends ("HH:MM"); the span may wrap past
+# # midnight.
+# start = "20:00"
+# end = "07:00"
+
 [background]
 # # "default" (the dot grid), "shader", "tile", "wallpaper" or "none". For
 # # shader, tile and wallpaper, `path` is the source.

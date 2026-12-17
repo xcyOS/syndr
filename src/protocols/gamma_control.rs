@@ -19,6 +19,14 @@ pub struct GammaControlManagerState {
     gamma_controls: HashMap<Output, ZwlrGammaControlV1>,
 }
 
+impl GammaControlManagerState {
+    /// A client holds `output`'s gamma (wlsunset, a calibration tool): the
+    /// built-in night light leaves that output alone.
+    pub fn holds(&self, output: &Output) -> bool {
+        self.gamma_controls.contains_key(output)
+    }
+}
+
 pub struct GammaControlManagerGlobalData {
     filter: Box<dyn for<'c> Fn(&'c Client) -> bool + Send + Sync>,
 }

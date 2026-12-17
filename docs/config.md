@@ -697,6 +697,30 @@ Default: `0.95`
 
 open/close grow/shrink amplitude (1 = fade only)
 
+## `[night_light]`
+
+### `enabled`
+
+Default: `false`
+
+A warmer screen at night, built in: syndr writes the CRTC gamma LUT itself, so no wlsunset or gammastep runs. A gamma-control client (wlsunset, a calibration tool) still wins on the outputs it holds. Settings apps (yarro, `xcy nightlight`) set these through `syndr msg settings`.
+
+### `temperature`
+
+Default: `4000`
+
+Colour temperature at night in kelvin, 1000-6500 (6500 = no change).
+
+### `start`
+
+Default: `"20:00"`
+
+Local times the night starts and ends ("HH:MM"); the span may wrap past midnight.
+
+### `end`
+
+Default: `"07:00"`
+
 ## `[background]`
 
 ### `type`

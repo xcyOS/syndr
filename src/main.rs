@@ -417,6 +417,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
 
+    // Built-in night light: one look a minute (a few µs), only while enabled
+    // or while a correction is still shown.
+    event_loop.handle().insert_source(
+        smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_secs(2)),
+        |_, _, data: &mut Syndr| {
+            data.apply_night_light();
+            smithay::reexports::calloop::timer::TimeoutAction::ToDuration(
+                std::time::Duration::from_secs(60),
+            )
+        },
+    )?;
+
     // After WAYLAND_DISPLAY is set so satellite can connect as a Wayland client.
     xwayland::setup(&mut data, export_to_session);
 

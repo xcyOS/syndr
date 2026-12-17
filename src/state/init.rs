@@ -391,6 +391,7 @@ impl Syndr {
             tap: TapTracker::default(),
             pending_tap_action: None,
             suppressed_keys: HashSet::new(),
+            night_light_shown: HashMap::new(),
             bound_keysym: 0,
             held_buttons: HashSet::new(),
             swallowed_buttons: HashSet::new(),

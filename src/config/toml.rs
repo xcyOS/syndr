@@ -15,6 +15,7 @@ pub(super) struct ConfigFile {
     pub snap: SnapConfig,
     pub output: OutputConfig,
     pub background: BackgroundFileConfig,
+    pub night_light: NightLightFileConfig,
     pub decorations: DecorationFileConfig,
     pub effects: EffectsFileConfig,
     pub backend: BackendFileConfig,
@@ -37,6 +38,15 @@ pub(super) struct ConfigFile {
     pub focus_placement: Option<String>,
     pub window_rules: Option<Vec<WindowRuleFile>>,
     pub outputs: Option<Vec<OutputRuleFile>>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct NightLightFileConfig {
+    pub enabled: Option<bool>,
+    pub temperature: Option<u32>,
+    pub start: Option<String>,
+    pub end: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]

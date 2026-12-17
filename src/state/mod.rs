@@ -33,6 +33,7 @@ pub(crate) mod output_power;
 pub mod persistence;
 mod pinned;
 pub(crate) use pinned::clamp_pin_frame;
+mod night_light;
 mod placement;
 mod recenter;
 mod redraw;
@@ -1117,6 +1118,9 @@ pub struct Syndr {
     /// without press" — games / Discord / state-tracking apps break, and
     /// launchers leak the trigger key into the previously focused window.
     pub suppressed_keys: HashSet<u32>,
+    /// Per output: the night-light temperature syndr last put in its gamma
+    /// LUT (`None`: reset to neutral). Absent: never touched, or a client held it.
+    pub night_light_shown: HashMap<String, Option<u32>>,
     /// The keysym of the binding the last intercepted press matched: decides
     /// whether a held spawn repeats ([`Action::repeats_on`]).
     pub bound_keysym: u32,
@@ -1450,6 +1454,7 @@ impl Syndr {
             ("border_cache", self.render.border_cache.len()),
             ("cached_bg", self.render.cached_bg.len()),
             ("dots_overlay", self.render.dots_overlay.len()),
+            ("night_light_shown", self.night_light_shown.len()),
             ("capture_state", self.render.capture_state.len()),
             ("cached_tile_chunks", self.render.cached_tile_chunks.len()),
             (
