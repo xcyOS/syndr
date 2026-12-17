@@ -245,18 +245,69 @@ pub fn take_presentation_feedback(
     feedback
 }
 
+/// Windows whose every surface the frame just rendered on `output` skipped as
+/// hidden behind opaque content (the damage tracker's own occlusion verdict,
+/// so it already accounts for opacity rules, animations and freezes). Certain
+/// only: a window with any surface drawn, or whose root surface is missing
+/// from the states (drawn through a snapshot, culled, not yet rendered), is
+/// left out.
+pub fn occluded_windows(
+    state: &crate::state::Syndr,
+    states: &RenderElementStates,
+) -> Vec<smithay::desktop::Window> {
+    use smithay::backend::renderer::element::{Id, RenderElementPresentationState};
+    use smithay::wayland::seat::WaylandFocus;
+    let mut occluded = Vec::new();
+    for window in state.stage.windows().filter_map(|w| w.client()) {
+        let Some(root) = window.wl_surface() else {
+            continue;
+        };
+        let root_skipped = states
+            .element_render_state(Id::from_wayland_resource(&*root))
+            .is_some_and(|s| s.presentation_state == RenderElementPresentationState::Skipped);
+        if !root_skipped {
+            continue;
+        }
+        let mut any_presented = false;
+        window.with_surfaces(|surface, _| {
+            any_presented |= states.element_was_presented(Id::from_wayland_resource(surface));
+        });
+        if !any_presented {
+            occluded.push(window.clone());
+        }
+    }
+    occluded
+}
+
 /// Post-render: frame callbacks, space cleanup.
 pub fn post_render(state: &mut crate::state::Syndr, output: &Output) {
+    post_render_with_occlusion(state, output, &[]);
+}
+
+/// [`post_render`] for a backend that knows which windows the frame it just
+/// rendered hid entirely ([`occluded_windows`]): those are throttled to the
+/// off-screen heartbeat like a window panned out of view.
+pub fn post_render_with_occlusion(
+    state: &mut crate::state::Syndr,
+    output: &Output,
+    occluded: &[smithay::desktop::Window],
+) {
     let time = state.start_time.elapsed();
 
     // On-screen windows get callbacks at render rate; off-screen ones get the
-    // FRAME_CALLBACK_THROTTLE heartbeat (see frame_callback_filter).
+    // FRAME_CALLBACK_THROTTLE heartbeat (see frame_callback_filter). So do
+    // windows the frame did not draw: everything but the fullscreen picture on
+    // a fullscreen output (mirroring `compose_frame`'s cull), and whatever an
+    // opaque window above covered.
     let (camera, zoom) = {
         let os = crate::state::output_state(output);
         (os.camera, os.zoom)
     };
     let viewport_size = crate::state::output_logical_size(output);
     let visible_rect = canvas::visible_canvas_rect(camera.to_i32_round(), viewport_size, zoom);
+    let fullscreen_windows = state
+        .is_output_visually_fullscreen(output)
+        .then(|| state.visually_fullscreen_windows_on(output));
 
     for window in state.stage.windows().filter_map(|w| w.client()) {
         let Some(loc) = state.stage.position_of(window) else {
@@ -265,7 +316,11 @@ pub fn post_render(state: &mut crate::state::Syndr, output: &Output) {
         let geom_loc = window.geometry().loc;
         let mut bbox = window.bbox_with_popups();
         bbox.loc += loc - geom_loc;
-        let on_screen = visible_rect.overlaps(bbox);
+        let culled = fullscreen_windows
+            .as_ref()
+            .is_some_and(|shown| !shown.contains(window))
+            || occluded.contains(window);
+        let on_screen = !culled && visible_rect.overlaps(bbox);
 
         window.send_frame(
             output,

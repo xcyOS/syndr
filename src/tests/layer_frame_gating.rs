@@ -537,3 +537,105 @@ fn a_frame_request_arms_the_heartbeat() {
         "the commit carrying wl_surface.frame must wake the heartbeat"
     );
 }
+
+/// The server-side window for the most recently mapped toplevel.
+fn last_window(f: &mut Fixture) -> smithay::desktop::Window {
+    f.state()
+        .stage
+        .windows()
+        .filter_map(|w| w.client())
+        .next_back()
+        .cloned()
+        .unwrap()
+}
+
+fn states_with(
+    window: &smithay::desktop::Window,
+    presentation_state: smithay::backend::renderer::element::RenderElementPresentationState,
+) -> smithay::backend::renderer::element::RenderElementStates {
+    use smithay::backend::renderer::element::{Id, RenderElementState, RenderElementStates};
+    use smithay::wayland::seat::WaylandFocus;
+    let root = window.wl_surface().unwrap();
+    let mut states = RenderElementStates {
+        states: Default::default(),
+    };
+    states.states.insert(
+        Id::from_wayland_resource(&*root),
+        RenderElementState {
+            visible_area: 0,
+            presentation_state,
+            needs_capture: false,
+        },
+    );
+    states
+}
+
+/// A window the frame skipped as hidden behind opaque content is throttled to
+/// the heartbeat like an off-screen one, instead of redrawing at the full
+/// render rate for pixels nobody sees.
+#[test]
+fn a_window_the_frame_hid_entirely_is_throttled() {
+    use smithay::backend::renderer::element::RenderElementPresentationState as P;
+    let mut f = Fixture::new();
+    let output = f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let surface = map_window(&mut f, id, "under", (400, 300));
+    let window = last_window(&mut f);
+
+    let skipped = states_with(&window, P::Skipped);
+    let occluded = crate::render::occluded_windows(f.state(), &skipped);
+    assert_eq!(occluded, vec![window.clone()]);
+
+    crate::render::post_render(f.state(), &output); // warm-up
+    let frame = request_frame(&mut f, id, &surface);
+    crate::render::post_render_with_occlusion(f.state(), &output, &occluded);
+    f.roundtrip(id);
+    assert!(
+        !delivered(&frame),
+        "an on-screen window wholly covered must wait for the heartbeat"
+    );
+
+    crate::render::post_render_with_occlusion(f.state(), &output, &[]);
+    f.roundtrip(id);
+    assert!(delivered(&frame), "uncovered, it is back at render rate");
+}
+
+/// Occlusion is judged only when the frame is certain: a drawn root, or a root
+/// the frame never mentioned (a snapshot in its place, culled), keeps the
+/// window at render rate.
+#[test]
+fn only_a_skipped_root_counts_as_occluded() {
+    use smithay::backend::renderer::element::RenderElementPresentationState as P;
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    map_window(&mut f, id, "app", (400, 300));
+    let window = last_window(&mut f);
+
+    let drawn = states_with(&window, P::Rendering { reason: None });
+    assert!(crate::render::occluded_windows(f.state(), &drawn).is_empty());
+    let absent = smithay::backend::renderer::element::RenderElementStates {
+        states: Default::default(),
+    };
+    assert!(crate::render::occluded_windows(f.state(), &absent).is_empty());
+}
+
+/// `compose_frame` draws nothing but the fullscreen picture on a fullscreen
+/// output; the windows it culls get the heartbeat, not the render rate.
+#[test]
+fn a_fullscreen_output_throttles_the_windows_beneath() {
+    let mut f = Fixture::new();
+    let output = f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let under = map_window(&mut f, id, "under", (400, 300));
+    fullscreen_window_on(&mut f, &output);
+
+    crate::render::post_render(f.state(), &output); // warm-up
+    let frame = request_frame(&mut f, id, &under);
+    crate::render::post_render(f.state(), &output);
+    f.roundtrip(id);
+    assert!(
+        !delivered(&frame),
+        "a window hidden under a fullscreen one must not redraw at render rate"
+    );
+}

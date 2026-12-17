@@ -2272,9 +2272,11 @@ fn render_frame(
         wait_for_fence(data, crtc, &element.sync, output);
     }
 
+    let mut occluded = Vec::new();
     match render_result {
         Ok(render_result) => {
             crate::render::update_primary_scanout_output(data, output, &render_result.states);
+            occluded = crate::render::occluded_windows(data, &render_result.states);
             let feedback =
                 crate::render::take_presentation_feedback(data, output, &render_result.states);
             let queue_result = {
@@ -2371,7 +2373,7 @@ fn render_frame(
     // Post-render
     #[cfg(feature = "profile-with-tracy")]
     let _post_span = tracy_client::span!("udev::post_render");
-    crate::render::post_render(data, output);
+    crate::render::post_render_with_occlusion(data, output, &occluded);
     data.display_handle.flush_clients().ok();
     #[cfg(feature = "profile-with-tracy")]
     drop(_post_span);
