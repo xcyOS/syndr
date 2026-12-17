@@ -29,6 +29,19 @@ impl Syndr {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
+        // A popup is no subsurface: `get_parent` stops at the popup itself,
+        // which resolved to nothing and redrew every output on each of its
+        // commits. Steam's hidden CEF popups commit at 60 Hz through
+        // xwayland-satellite and kept an idle desktop composing at 58 fps.
+        // The popup's own toplevel (or layer) decides which outputs see it.
+        if let Some(popup) = self.popups.find_popup(&root)
+            && let Ok(popup_root) = smithay::desktop::find_popup_root_surface(&popup)
+        {
+            root = popup_root;
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+        }
 
         if let Some(window) = self.window_for_surface(&root)
             && let Some(win_bbox) = self.window_bbox_with_popups(&window)

@@ -78,6 +78,7 @@ mod pinned_scroll;
 mod pointer_constraints;
 mod pointer_motion_dedup;
 mod pointer_pull;
+mod popup_redraw;
 mod popups;
 mod pull_cost;
 mod real_clients;

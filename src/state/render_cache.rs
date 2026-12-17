@@ -92,6 +92,12 @@ pub struct RenderCache {
     /// Decoded background images on the GPU, shared by every output and by
     /// canvas screenshots (see [`crate::render::ImageTextures`]).
     pub image_textures: crate::render::ImageTextures,
+    /// Per output: when a frosted window's capped re-blur over a redrawing
+    /// client falls due. The idle path wakes for it, so the frost catches up
+    /// with the last frame beneath even when nothing else redraws.
+    pub frost_due: HashMap<String, std::time::Instant>,
+    /// A wake-up for `frost_due` is armed.
+    pub frost_tick_armed: bool,
 }
 
 impl RenderCache {
@@ -131,6 +137,8 @@ impl RenderCache {
             cached_tile_chunks: HashMap::new(),
             cached_shader_chunks: HashMap::new(),
             image_textures: crate::render::ImageTextures::default(),
+            frost_due: HashMap::new(),
+            frost_tick_armed: false,
         }
     }
 

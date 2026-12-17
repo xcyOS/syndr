@@ -189,6 +189,45 @@ impl UdevDevice {
     }
 }
 
+/// Wake for the soonest capped frost re-blur (`RenderCache::frost_due`):
+/// the client beneath a frosted window may stop drawing before the cap lets
+/// the frost take its last frame, and an idle desktop fires no other event.
+fn arm_frost_tick(data: &mut Syndr) {
+    if data.render.frost_tick_armed {
+        return;
+    }
+    let Some(due) = data.render.frost_due.values().min().copied() else {
+        return;
+    };
+    let wait = due
+        .saturating_duration_since(std::time::Instant::now())
+        .max(Duration::from_millis(1));
+    if data
+        .loop_handle
+        .insert_source(Timer::from_duration(wait), |_, _, data: &mut Syndr| {
+            data.render.frost_tick_armed = false;
+            let now = std::time::Instant::now();
+            let due: Vec<String> = data
+                .render
+                .frost_due
+                .iter()
+                .filter(|(_, at)| **at <= now)
+                .map(|(name, _)| name.clone())
+                .collect();
+            for output in data.space.outputs().cloned().collect::<Vec<_>>() {
+                if due.contains(&output.name()) {
+                    data.redraws_needed.insert(output);
+                }
+            }
+            render_if_needed(data);
+            TimeoutAction::Drop
+        })
+        .is_ok()
+    {
+        data.render.frost_tick_armed = true;
+    }
+}
+
 /// Tick animations once for all outputs, mark dirty CRTCs, then render.
 ///
 /// Reads the `UdevDevice` from `data.udev_device` (single owner). Cheap
@@ -260,6 +299,7 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
                 data.render.background_tick_armed = true;
             }
         }
+        arm_frost_tick(data);
         return;
     }
 
