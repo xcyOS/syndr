@@ -268,6 +268,22 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
         return;
     };
 
+    // Every lit output still owes a flip (or its estimated VBlank): nothing can
+    // render this turn, and the VBlank that frees one runs this again. Without
+    // this a client committing faster than refresh (an X11 app through
+    // xwayland-satellite commits per damage, ~1000/s) paid the animation tick,
+    // the pointer hit-test and both protocol refreshes on every commit, for
+    // frames that were never drawn.
+    if render_blocked_on_every_output(data, &device.0.borrow().surfaces) {
+        let Syndr {
+            redraws_needed,
+            dpms_off_outputs,
+            ..
+        } = data;
+        redraws_needed.retain(|o| !dpms_off_outputs.contains(o));
+        return;
+    }
+
     // 1. Tick animations once for all outputs (before device borrow)
     data.tick_all_animations();
 
@@ -459,6 +475,42 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
             render_frame(data, &mut surface.compositor, &surface.output, crtc);
         }
     }
+}
+
+/// Whether no output can render now: each is blanked or waiting on a flip or
+/// its estimated VBlank, and no output-level change (DPMS, mode, format,
+/// enablement, output-management notify) is queued that must run regardless.
+/// At least one output must be waiting: with none (no outputs, or all blanked)
+/// the full pass still runs, so animations tick to completion.
+fn render_blocked_on_every_output(
+    data: &Syndr,
+    surfaces: &HashMap<crtc::Handle, SurfaceData>,
+) -> bool {
+    data.pending_dpms.is_empty()
+        && data.pending_mode_changes.is_empty()
+        && !data.pending_format_check
+        && !data.pending_enable_check
+        && !data.output_config_dirty
+        && every_lit_output_waits(surfaces.iter().map(|(crtc, surface)| {
+            (
+                data.dpms_off_outputs.contains(&surface.output),
+                data.frames_pending.contains(crtc)
+                    || data.estimated_vblank_timers.contains_key(crtc),
+            )
+        }))
+}
+
+/// Over `(blanked, waiting on a VBlank)` per output: at least one waits and
+/// every other one is blanked.
+fn every_lit_output_waits(outputs: impl IntoIterator<Item = (bool, bool)>) -> bool {
+    let mut any_waiting = false;
+    for (blanked, waiting) in outputs {
+        if !(blanked || waiting) {
+            return false;
+        }
+        any_waiting |= waiting;
+    }
+    any_waiting
 }
 
 /// Passes per `process_events` call: the drain, plus one for what handling it
@@ -2752,6 +2804,18 @@ mod tests {
             raw.flags |= drm_ffi::DRM_MODE_FLAG_INTERLACE;
         }
         control::Mode::from(raw)
+    }
+
+    /// The render pass is skipped only while it could not render anything: a
+    /// lit output that is free to flip, or no waiting output at all (nothing
+    /// but blanked ones), still runs it.
+    #[test]
+    fn the_render_pass_is_skipped_only_while_every_lit_output_waits() {
+        assert!(every_lit_output_waits([(false, true)]));
+        assert!(every_lit_output_waits([(false, true), (true, false)]));
+        assert!(!every_lit_output_waits([(false, true), (false, false)]));
+        assert!(!every_lit_output_waits([(true, false)]));
+        assert!(!every_lit_output_waits([]));
     }
 
     fn summary(m: control::Mode) -> (u16, u16, u32) {
