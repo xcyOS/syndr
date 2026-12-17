@@ -61,13 +61,7 @@ impl Syndr {
             candidates.iter().map(|(o, geo)| (o.name(), *geo)).collect();
 
         // Suspended elements have no surface to enter/leave — clients only.
-        let windows: Vec<Window> = self
-            .stage
-            .windows()
-            .filter_map(|w| w.client())
-            .cloned()
-            .collect();
-        for window in &windows {
+        for window in self.stage.windows().filter_map(|w| w.client()) {
             let Some(pos) = self.stage.position_of(window) else {
                 continue;
             };
