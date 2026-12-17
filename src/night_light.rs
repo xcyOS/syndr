@@ -42,12 +42,12 @@ pub fn parse_hhmm(s: &str) -> Option<u32> {
 }
 
 /// Is `minute` inside [start, end), the span wrapping past midnight when
-/// it ends before it starts? An empty span is never night.
+/// it ends before it starts? start = end is the whole day (night light "on").
 pub fn is_night(minute: u32, start: u32, end: u32) -> bool {
     match start.cmp(&end) {
         std::cmp::Ordering::Less => (start..end).contains(&minute),
         std::cmp::Ordering::Greater => minute >= start || minute < end,
-        std::cmp::Ordering::Equal => false,
+        std::cmp::Ordering::Equal => true,
     }
 }
 
@@ -108,7 +108,7 @@ mod tests {
         assert!(!is_night(12 * 60, s, e));
         assert!(is_night(s, s, e) && !is_night(e, s, e));
         assert!(is_night(13 * 60, 12 * 60, 14 * 60), "a daytime span");
-        assert!(!is_night(0, 600, 600), "an empty span is never night");
+        assert!(is_night(0, 0, 0) && is_night(900, 600, 600), "start = end: always");
     }
 
     #[test]

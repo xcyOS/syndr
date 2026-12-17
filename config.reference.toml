@@ -320,7 +320,7 @@
 # # Colour temperature at night in kelvin, 1000-6500 (6500 = no change).
 # temperature = 4000
 # # Local times the night starts and ends ("HH:MM"); the span may wrap past
-# # midnight.
+# # midnight, and start = end keeps it on all day.
 # start = "20:00"
 # end = "07:00"
 

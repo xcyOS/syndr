@@ -715,7 +715,7 @@ Colour temperature at night in kelvin, 1000-6500 (6500 = no change).
 
 Default: `"20:00"`
 
-Local times the night starts and ends ("HH:MM"); the span may wrap past midnight.
+Local times the night starts and ends ("HH:MM"); the span may wrap past midnight, and start = end keeps it on all day.
 
 ### `end`
 
