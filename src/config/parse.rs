@@ -111,6 +111,22 @@ pub fn parse_action(s: &str) -> Result<Action, String> {
             let cmd = arg.ok_or("spawn requires a command argument")?;
             Ok(Action::Spawn(cmd.to_string()))
         }
+        "send" => {
+            let (socket, line) = arg
+                .and_then(|a| a.split_once(char::is_whitespace))
+                .map(|(s, l)| (s, l.trim()))
+                .filter(|(_, l)| !l.is_empty())
+                .ok_or("send requires a socket and a line: send yarrod.sock launcher")?;
+            if !socket.starts_with('/') && (socket.contains('/') || socket == "..") {
+                return Err(format!(
+                    "send: {socket} must be a name under $XDG_RUNTIME_DIR or an absolute path"
+                ));
+            }
+            Ok(Action::Send {
+                socket: socket.to_string(),
+                line: line.to_string(),
+            })
+        }
         "exec-terminal" => Ok(Action::ExecTerminal),
         "exec-launcher" => Ok(Action::ExecLauncher),
         "close-window" => Ok(Action::CloseWindow),
@@ -290,6 +306,7 @@ pub const ACTION_NAMES: &[(&str, &str)] = &[
     ("quit", "quit"),
     ("reload-config", "reload-config"),
     ("resize-to-snap", "resize-to-snap right"),
+    ("send", "send yarrod.sock launcher"),
     ("send-cursor-to-output", "send-cursor-to-output up"),
     ("send-to-output", "send-to-output up"),
     ("set-bookmark", "set-bookmark 1"),
@@ -661,6 +678,7 @@ mod tests {
             Action::ExecTerminal => "exec-terminal",
             Action::ExecLauncher => "exec-launcher",
             Action::Spawn(_) => "spawn",
+            Action::Send { .. } => "send",
             Action::CloseWindow => "close-window",
             Action::SuspendWindow => "suspend-window",
             Action::NudgeWindow(_) => "nudge-window",
@@ -698,6 +716,23 @@ mod tests {
             Action::PowerOffMonitors => "power-off-monitors",
             Action::Quit => "quit",
         }
+    }
+
+    #[test]
+    fn send_takes_a_socket_name_or_path_and_a_line() {
+        assert_eq!(
+            parse_action("send yarrod.sock dock 1"),
+            Ok(Action::Send {
+                socket: "yarrod.sock".into(),
+                line: "dock 1".into()
+            })
+        );
+        assert!(parse_action("send /run/x.sock ping").is_ok());
+        assert!(parse_action("send yarrod.sock").is_err());
+        assert!(parse_action("send ../x.sock ping").is_err());
+        assert!(parse_action("send a/b.sock ping").is_err());
+        let action = parse_action("send yarrod.sock launcher").unwrap();
+        assert_eq!(parse_action(&action.to_string()), Ok(action));
     }
 
     #[test]

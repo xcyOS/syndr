@@ -19,10 +19,13 @@ mod tile_worker;
 mod window;
 
 pub use background::{
-    BackgroundElement, init_background, prepare_background_frame, update_background_element,
+    BackgroundElement, ImageTextures, image_paths, init_background, prepare_background_frame,
+    update_background_element,
 };
-pub(crate) use blur::compile_blur_shaders;
+#[cfg(test)]
+pub(crate) use blur::render_blur;
 pub use blur::{BlurCache, BlurScratchPool, SharedBlur};
+pub(crate) use blur::{KawaseProgram, compile_blur_shaders, compile_kawase_program};
 pub use capture::{render_capture_frames, render_screencopy, render_toplevel_captures};
 pub(crate) use chrome::WindowChrome;
 pub(crate) use closing::{

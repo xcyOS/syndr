@@ -126,6 +126,8 @@ impl Syndr {
         self.render.background_uses_velocity = false;
         self.render.cached_bg.clear();
         self.render.dots_overlay.clear();
+        let keep = crate::render::image_paths(&new_config.background.kind);
+        self.render.image_textures.retain_paths(&keep);
         // The shared backdrop is a blur of the background that just changed, at
         // radius/strength settings that may have changed with it.
         self.render.shared_blur.clear();

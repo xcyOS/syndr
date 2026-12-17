@@ -20,6 +20,10 @@ static BLUR_UP_SRC: &str = include_str!("../shaders/blur_up.glsl");
 /// Both facts one walk over what lies beneath a window decides.
 struct BackdropFingerprint {
     hash: u64,
+    /// `hash` without the lower elements' commit counters: what changes only
+    /// when something moves, maps or unmaps under the window, never when a
+    /// client beneath it merely draws a new frame.
+    structure: u64,
     /// Something between this window and the scene background reaches into the
     /// rect its frost is captured from. The shared backdrop holds the scene
     /// background alone, so this window cannot slice its frost out of it and
@@ -58,6 +62,7 @@ fn backdrop_fingerprint<'a>(
 ) -> BackdropFingerprint {
     let capture = padded_rect(window_rect, pad);
     let mut hasher = DefaultHasher::new();
+    let mut commits = DefaultHasher::new();
     let mut lower_count = 0usize;
     for (id, commit, geometry) in lower {
         if !geometry.overlaps(capture) {
@@ -65,11 +70,15 @@ fn backdrop_fingerprint<'a>(
         }
         lower_count += 1;
         id.hash(&mut hasher);
+        geometry.loc.x.hash(&mut hasher);
+        geometry.loc.y.hash(&mut hasher);
+        geometry.size.w.hash(&mut hasher);
+        geometry.size.h.hash(&mut hasher);
         // `CommitCounter` is opaque and not `Hash`; its distance from a zero
         // counter is the count itself.
         commit
             .distance(Some(CommitCounter::default()))
-            .hash(&mut hasher);
+            .hash(&mut commits);
     }
     // Of what survived the filter, so a window mapping or unmapping out of
     // reach stays as invisible as its redraws.
@@ -93,8 +102,11 @@ fn backdrop_fingerprint<'a>(
             r.size.h.hash(&mut hasher);
         }
     }
+    let structure = hasher.finish();
+    structure.hash(&mut commits);
     BackdropFingerprint {
-        hash: hasher.finish(),
+        hash: commits.finish(),
+        structure,
         occluded_by_lower: lower_count > 0,
     }
 }
@@ -247,6 +259,11 @@ pub struct BlurCache {
     /// View the blur was last computed at.
     pub last_view: ViewStamp,
     pub last_backdrop_hash: u64,
+    /// [`BackdropFingerprint::structure`] the frost was last computed at.
+    pub last_structure_hash: u64,
+    /// When the frost was last recomputed; a client redrawing beneath the
+    /// window re-blurs it at most `animate_blur_fps` times a second from here.
+    pub last_refresh: Option<std::time::Instant>,
     /// Stable element identity across frames. The damage tracker treats elements
     /// with unknown Ids as fully damaged — a fresh Id per frame defeats caching.
     pub id: Id,
@@ -300,6 +317,8 @@ impl BlurCache {
             last_geometry_generation: 0,
             last_view: ViewStamp::never_captured(),
             last_backdrop_hash: 0,
+            last_structure_hash: 0,
+            last_refresh: None,
             id: Id::new(),
             damage_bag: DamageBag::new(4),
             force_dirty_frames: 2,
@@ -555,6 +574,40 @@ fn shared_refresh_due(input: &SharedRefreshInputs) -> bool {
         return false;
     }
     since_refresh >= std::time::Duration::from_secs_f64(1.0 / input.animate_blur_fps as f64)
+}
+
+/// What a client drawing a new frame beneath a frosted window asks of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LowerContent {
+    /// Nothing new beneath, or `animate_blur_fps = 0` (frost never animates).
+    Settled,
+    /// Re-blur on this frame.
+    Due,
+    /// New frames beneath, but the last re-blur is younger than the cap.
+    Later(std::time::Duration),
+}
+
+/// The content beneath a frosted window re-blurs at most `animate_blur_fps`
+/// times a second, like the shared backdrop. It used to re-blur on every
+/// commit beneath: a bar over a playing video or Steam's web view cost syndr
+/// ~9 GPU jobs a frame and doubled its CPU (measured on the first real
+/// install). A move, map or unmap beneath stays immediate (`structure`).
+fn lower_content_refresh(
+    changed: bool,
+    since_refresh: Option<std::time::Duration>,
+    animate_blur_fps: u32,
+) -> LowerContent {
+    if !changed || animate_blur_fps == 0 {
+        return LowerContent::Settled;
+    }
+    let Some(since) = since_refresh else {
+        return LowerContent::Due;
+    };
+    let interval = std::time::Duration::from_secs_f64(1.0 / animate_blur_fps as f64);
+    match interval.checked_sub(since) {
+        Some(wait) if !wait.is_zero() => LowerContent::Later(wait),
+        _ => LowerContent::Due,
+    }
 }
 
 /// Where the content *behind* one window begins: below its own trailing chrome.
@@ -871,6 +924,175 @@ pub(crate) fn compile_blur_shaders(
     }
 }
 
+/// The Kawase passes as plain GL programs. Every pass through the renderer's
+/// own `render`/`finish` ends in an EGL fence and a `glFlush`, one GPU job per
+/// pass: 2 × `blur_radius` jobs per frosted window per re-blur, ~28 jobs a
+/// frame while panning on the first real install. Drawn from one GL context
+/// call, the whole chain is a single submission. (niri draws its blur the same
+/// way, `render_helpers/blur.rs`.)
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KawaseProgram {
+    down: KawasePass,
+    up: KawasePass,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KawasePass {
+    program: smithay::backend::renderer::gles::ffi::types::GLuint,
+    tex: i32,
+    halfpixel: i32,
+    offset: i32,
+    src_scale: i32,
+    vert: i32,
+}
+
+/// Maps the whole destination viewport onto the `src_scale` corner of the
+/// source texture: the same rect-to-rect draw the renderer path makes, with
+/// no flip (a texture target's projection in smithay doesn't flip either).
+const KAWASE_VERT: &str = "
+precision highp float;
+attribute vec2 vert;
+uniform vec2 u_src_scale;
+varying vec2 v_coords;
+void main() {
+    v_coords = vert * u_src_scale;
+    gl_Position = vec4(vert * 2.0 - 1.0, 0.0, 1.0);
+}
+";
+
+pub(crate) fn compile_kawase_program(renderer: &mut GlesRenderer) -> Option<KawaseProgram> {
+    use smithay::backend::renderer::gles::link_program;
+    let pass = |gl: &smithay::backend::renderer::gles::ffi::Gles2, src: &str| unsafe {
+        let program = link_program(gl, KAWASE_VERT, &src.replace("//_DEFINES_", "")).ok()?;
+        let at = |name: &std::ffi::CStr| gl.GetUniformLocation(program, name.as_ptr());
+        Some(KawasePass {
+            program,
+            tex: at(c"tex"),
+            halfpixel: at(c"u_halfpixel"),
+            offset: at(c"u_offset"),
+            src_scale: at(c"u_src_scale"),
+            vert: gl.GetAttribLocation(program, c"vert".as_ptr()),
+        })
+    };
+    let compiled = renderer.with_context(|gl| {
+        Some(KawaseProgram {
+            down: pass(gl, BLUR_DOWN_SRC)?,
+            up: pass(gl, BLUR_UP_SRC)?,
+        })
+    });
+    match compiled {
+        Ok(Some(program)) => Some(program),
+        other => {
+            tracing::warn!("Kawase passes fall back to one GPU job per pass: {other:?}");
+            None
+        }
+    }
+}
+
+/// The mip a Kawase pass reads (`src`) and writes (`dst`), as shifts of the
+/// allocation, its half-pixel and its tap offset. Shared by both draw paths.
+fn kawase_step(
+    alloc: Size<i32, smithay::utils::Buffer>,
+    offset: f32,
+    i: usize,
+    passes: usize,
+    downscale: bool,
+) -> ((i32, i32), (i32, i32), [f32; 2], f32) {
+    let (src_shift, dst_shift) = if downscale {
+        (i, i + 1)
+    } else {
+        (passes - i, passes - i - 1)
+    };
+    let src = ((alloc.w >> src_shift).max(1), (alloc.h >> src_shift).max(1));
+    let dst = ((alloc.w >> dst_shift).max(1), (alloc.h >> dst_shift).max(1));
+    // Standard Kawase: the tap distance is a UV offset, and UV is normalized
+    // over the whole texture, so one texel of this mip is `1 / (alloc >> shift)`.
+    let half_pixel = if downscale {
+        [1.0 / src.0 as f32, 1.0 / src.1 as f32]
+    } else {
+        [0.5 / src.0 as f32, 0.5 / src.1 as f32]
+    };
+    (src, dst, half_pixel, offset / (1 << src_shift) as f32)
+}
+
+/// Every pass of [`render_blur`] in one GL call: one submission, no fence.
+fn render_blur_raw(
+    renderer: &mut GlesRenderer,
+    program: &KawaseProgram,
+    tex_a: &mut GlesTexture,
+    tex_b: &mut GlesTexture,
+    offset: f32,
+    passes: usize,
+) -> Result<(), GlesError> {
+    use smithay::backend::renderer::Texture;
+    use smithay::backend::renderer::gles::ffi;
+
+    let alloc = tex_a.size();
+    let (a, b) = (tex_a.tex_id(), tex_b.tex_id());
+    let ok = renderer.with_context(|gl| unsafe {
+        while gl.GetError() != ffi::NO_ERROR {}
+        gl.Disable(ffi::BLEND);
+        gl.Disable(ffi::SCISSOR_TEST);
+        gl.ActiveTexture(ffi::TEXTURE0);
+        gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+        let mut fbo = 0;
+        gl.GenFramebuffers(1, &mut fbo);
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+        let quad: [f32; 12] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0];
+        // `a` holds the source; each pass writes the other and they swap, so
+        // after 2 × passes (even) swaps the result is back in `a`.
+        let (mut src_tex, mut dst_tex) = (a, b);
+        for downscale in [true, false] {
+            let pass = if downscale { program.down } else { program.up };
+            gl.UseProgram(pass.program);
+            gl.Uniform1i(pass.tex, 0);
+            gl.EnableVertexAttribArray(pass.vert as u32);
+            gl.VertexAttribPointer(
+                pass.vert as u32,
+                2,
+                ffi::FLOAT,
+                ffi::FALSE,
+                0,
+                quad.as_ptr().cast(),
+            );
+            for i in 0..passes {
+                let (src, dst, half_pixel, pass_offset) =
+                    kawase_step(alloc, offset, i, passes, downscale);
+                gl.FramebufferTexture2D(
+                    ffi::FRAMEBUFFER,
+                    ffi::COLOR_ATTACHMENT0,
+                    ffi::TEXTURE_2D,
+                    dst_tex,
+                    0,
+                );
+                gl.Viewport(0, 0, dst.0, dst.1);
+                gl.BindTexture(ffi::TEXTURE_2D, src_tex);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+                gl.Uniform2f(pass.halfpixel, half_pixel[0], half_pixel[1]);
+                gl.Uniform1f(pass.offset, pass_offset);
+                gl.Uniform2f(
+                    pass.src_scale,
+                    src.0 as f32 / alloc.w as f32,
+                    src.1 as f32 / alloc.h as f32,
+                );
+                gl.DrawArrays(ffi::TRIANGLES, 0, 6);
+                std::mem::swap(&mut src_tex, &mut dst_tex);
+            }
+            gl.DisableVertexAttribArray(pass.vert as u32);
+        }
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+        gl.DeleteFramebuffers(1, &fbo);
+        gl.GetError() == ffi::NO_ERROR
+    })?;
+    if ok {
+        Ok(())
+    } else {
+        Err(GlesError::FramebufferBindingError)
+    }
+}
+
 /// Run dual Kawase blur passes (downscale then upscale) between two textures.
 /// After completion, `tex_a` contains the blurred result.
 ///
@@ -879,8 +1101,10 @@ pub(crate) fn compile_blur_shaders(
 /// instead leaves the remainder as `create_buffer` handed it over — undefined —
 /// and the taps at the sub-rect's edge read straight into it, because the
 /// mirror wrap reflects about the allocation edge and not the sub-rect's.
-fn render_blur(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_blur(
     renderer: &mut GlesRenderer,
+    kawase: Option<&KawaseProgram>,
     down_shader: &GlesTexProgram,
     up_shader: &GlesTexProgram,
     tex_a: &mut GlesTexture,
@@ -890,6 +1114,9 @@ fn render_blur(
 ) -> Result<(), GlesError> {
     use smithay::backend::renderer::Texture;
 
+    if let Some(program) = kawase {
+        return render_blur_raw(renderer, program, tex_a, tex_b, offset, passes);
+    }
     let alloc = tex_a.size();
 
     for i in 0..passes {
@@ -933,25 +1160,8 @@ fn blur_pass(
 ) -> Result<(), GlesError> {
     use smithay::backend::renderer::{Bind, Color32F, Frame, Renderer};
 
-    let (src_shift, dst_shift) = if downscale {
-        (i, i + 1)
-    } else {
-        (passes - i, passes - i - 1)
-    };
-
-    let src_w = (alloc.w >> src_shift).max(1);
-    let src_h = (alloc.h >> src_shift).max(1);
-    let dst_w = (alloc.w >> dst_shift).max(1);
-    let dst_h = (alloc.h >> dst_shift).max(1);
-
-    // Standard Kawase: the tap distance is a UV offset, and UV is normalized
-    // over the whole texture, so one texel of this mip is `1 / (alloc >> shift)`.
-    let half_pixel = if downscale {
-        [1.0 / src_w as f32, 1.0 / src_h as f32]
-    } else {
-        [0.5 / src_w as f32, 0.5 / src_h as f32]
-    };
-    let pass_offset = offset / (1 << src_shift) as f32;
+    let ((src_w, src_h), (dst_w, dst_h), half_pixel, pass_offset) =
+        kawase_step(alloc, offset, i, passes, downscale);
 
     let dst_phys: Size<i32, Physical> = (dst_w, dst_h).into();
     let src_buf: Rectangle<f64, smithay::utils::Buffer> =
@@ -1072,6 +1282,7 @@ pub(crate) fn process_blur_requests(
 
     let down_shader = state.render.blur_down_shader.clone().unwrap();
     let up_shader = state.render.blur_up_shader.clone().unwrap();
+    let kawase = state.render.blur_kawase;
     let blur_passes = state.config.effects.blur_radius as usize;
     // Shared by the taps and the pad, so the two cannot disagree on the scale.
     let blur_offset = state.config.effects.blur_strength as f32 * output_scale as f32;
@@ -1266,6 +1477,7 @@ pub(crate) fn process_blur_requests(
                     let blurred = rendered
                         && render_blur(
                             renderer,
+                            kawase.as_ref(),
                             &down_shader,
                             &up_shader,
                             tex_a,
@@ -1308,6 +1520,7 @@ pub(crate) fn process_blur_requests(
 
     let mut needs_recompute: Vec<bool> = Vec::with_capacity(blur_requests.len());
     let mut mask_forced: Vec<bool> = Vec::with_capacity(blur_requests.len());
+    let mut frost_due: Option<std::time::Instant> = None;
     for (i, req) in blur_requests.iter().enumerate() {
         let win_size = req.screen_rect.size;
         if win_size.w <= 0 || win_size.h <= 0 {
@@ -1345,7 +1558,14 @@ pub(crate) fn process_blur_requests(
         cache.age_pads(PAD_KEEP_FRAMES);
 
         let backdrop_hash = fingerprints[i].hash;
-        let backdrop_changed = cache.last_backdrop_hash != backdrop_hash;
+        let structure_changed = cache.last_structure_hash != fingerprints[i].structure;
+        let content_changed = cache.last_backdrop_hash != backdrop_hash;
+        let content = lower_content_refresh(
+            content_changed,
+            cache.last_refresh.map(|t| t.elapsed()),
+            state.config.effects.animate_blur_fps,
+        );
+        let backdrop_changed = structure_changed || content == LowerContent::Due;
         let geom_changed = cache.last_geometry_generation != geom_gen;
         // No layer is exempt from a view change: the capture is taken in screen
         // space, and zoom redraws the background itself since a shader may
@@ -1380,11 +1600,28 @@ pub(crate) fn process_blur_requests(
         if cache.force_dirty_frames > 0 {
             cache.force_dirty_frames -= 1;
         }
-        cache.last_backdrop_hash = backdrop_hash;
+        if cache.dirty {
+            cache.last_backdrop_hash = backdrop_hash;
+            cache.last_refresh = Some(std::time::Instant::now());
+        } else if let LowerContent::Later(wait) = content {
+            // the hash stays behind, so the frame after `wait` takes it
+            let at = std::time::Instant::now() + wait;
+            frost_due = Some(frost_due.map_or(at, |d: std::time::Instant| d.min(at)));
+        }
+        cache.last_structure_hash = fingerprints[i].structure;
         cache.last_geometry_generation = geom_gen;
         cache.last_view = view;
 
         needs_recompute.push(cache.dirty);
+    }
+
+    match frost_due {
+        Some(at) => {
+            state.render.frost_due.insert(output_name.clone(), at);
+        }
+        None => {
+            state.render.frost_due.remove(&output_name);
+        }
     }
 
     let mask_shader = state.render.blur_mask_shader.clone();
@@ -1665,6 +1902,7 @@ pub(crate) fn process_blur_requests(
         // Run Kawase blur passes on the padded crop
         if render_blur(
             renderer,
+            kawase.as_ref(),
             &down_shader,
             &up_shader,
             pad_a,
@@ -1995,6 +2233,30 @@ mod tests {
     fn any_overlap(a: &[Rectangle<i32, Physical>], b: &[Rectangle<i32, Physical>]) -> bool {
         a.iter()
             .any(|x| b.iter().any(|y| x.intersection(*y).is_some()))
+    }
+
+    #[test]
+    fn frost_over_a_redrawing_client_reblurs_at_most_the_cap() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        assert_eq!(
+            lower_content_refresh(false, Some(ms(500)), 20),
+            LowerContent::Settled
+        );
+        assert_eq!(lower_content_refresh(true, None, 0), LowerContent::Settled);
+        assert_eq!(lower_content_refresh(true, None, 20), LowerContent::Due);
+        assert_eq!(
+            lower_content_refresh(true, Some(ms(10)), 20),
+            LowerContent::Later(ms(40))
+        );
+        assert_eq!(
+            lower_content_refresh(true, Some(ms(50)), 20),
+            LowerContent::Due
+        );
+        assert_eq!(
+            lower_content_refresh(true, Some(ms(900)), 20),
+            LowerContent::Due
+        );
     }
 
     #[test]

@@ -35,6 +35,9 @@ pub struct RenderCache {
     /// pushes, and keeps a frame coming until the reading has settled to zero.
     pub background_uses_velocity: bool,
     pub blur_down_shader: Option<GlesTexProgram>,
+    /// The Kawase passes drawn in one GL call; `None` falls back to the
+    /// renderer path (one GPU job per pass).
+    pub blur_kawase: Option<crate::render::KawaseProgram>,
     pub blur_up_shader: Option<GlesTexProgram>,
     pub blur_mask_shader: Option<GlesTexProgram>,
     /// Keyed by `(output name, surface id)`: a window visible on two outputs needs
@@ -89,6 +92,15 @@ pub struct RenderCache {
     pub cached_tile_chunks: HashMap<String, crate::render::BgChunkCache>,
     /// Per-output chunked shader-bake caches (`cache_shader`).
     pub cached_shader_chunks: HashMap<String, crate::render::ShaderChunkCache>,
+    /// Decoded background images on the GPU, shared by every output and by
+    /// canvas screenshots (see [`crate::render::ImageTextures`]).
+    pub image_textures: crate::render::ImageTextures,
+    /// Per output: when a frosted window's capped re-blur over a redrawing
+    /// client falls due. The idle path wakes for it, so the frost catches up
+    /// with the last frame beneath even when nothing else redraws.
+    pub frost_due: HashMap<String, std::time::Instant>,
+    /// A wake-up for `frost_due` is armed.
+    pub frost_tick_armed: bool,
 }
 
 impl RenderCache {
@@ -106,6 +118,7 @@ impl RenderCache {
             background_uses_zoom: false,
             background_uses_velocity: false,
             blur_down_shader: None,
+            blur_kawase: None,
             blur_up_shader: None,
             blur_mask_shader: None,
             blur_cache: HashMap::new(),
@@ -127,6 +140,9 @@ impl RenderCache {
             chunk_bg_shader: None,
             cached_tile_chunks: HashMap::new(),
             cached_shader_chunks: HashMap::new(),
+            image_textures: crate::render::ImageTextures::default(),
+            frost_due: HashMap::new(),
+            frost_tick_armed: false,
         }
     }
 
@@ -142,6 +158,7 @@ impl RenderCache {
         self.blur_down_shader = blur_down;
         self.blur_up_shader = blur_up;
         self.blur_mask_shader = blur_mask;
+        self.blur_kawase = crate::render::compile_kawase_program(renderer);
         // The blur's wrap mode is a property of the GL context, and this is a
         // new one.
         self.blur_wrap_mode = None;

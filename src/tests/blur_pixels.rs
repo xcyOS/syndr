@@ -82,7 +82,10 @@ fn config_toml(shader_path: &str, radius: u32, strength: f64) -> String {
 /// [`gl::install`] plus the blur trio it leaves alone.
 fn install_with_blur(f: &mut Fixture, mut renderer: GlesRenderer) {
     let (down, up, mask) = crate::render::compile_blur_shaders(&mut renderer);
+    let kawase = crate::render::compile_kawase_program(&mut renderer);
+    assert!(kawase.is_some(), "the one-call Kawase passes compile");
     gl::install(f, renderer);
+    f.state().render.blur_kawase = kawase;
     f.state().render.blur_down_shader = down;
     f.state().render.blur_up_shader = up;
     f.state().render.blur_mask_shader = mask;
@@ -96,6 +99,7 @@ fn uninstall_with_blur(f: &mut Fixture, output: &Output) {
     f.state().render.blur_down_shader = None;
     f.state().render.blur_up_shader = None;
     f.state().render.blur_mask_shader = None;
+    f.state().render.blur_kawase = None;
     f.state().render.blur_wrap_mode = None;
     gl::uninstall(f);
 }
@@ -732,10 +736,78 @@ fn compiling_shaders_fills_every_program_and_forgets_the_old_wrap_mode() {
         cache.blur_down_shader.is_some(),
         cache.blur_up_shader.is_some(),
         cache.blur_mask_shader.is_some(),
+        cache.blur_kawase.is_some(),
     ];
     assert_eq!(
-        compiled, [true; 7],
-        "shadow, border, fill, corner-clip, blur down/up/mask"
+        compiled, [true; 8],
+        "shadow, border, fill, corner-clip, blur down/up/mask, one-call Kawase"
     );
     assert_eq!(cache.blur_wrap_mode, None);
+}
+
+/// The one-call Kawase chain draws what the renderer path drew, pass for pass,
+/// on a backdrop with hard edges (where a wrong half-pixel, mip or flip shows).
+#[test]
+#[ignore = "needs Mesa surfaceless EGL; run with --include-ignored"]
+fn the_one_call_kawase_chain_matches_the_renderer_path() {
+    use smithay::backend::allocator::Fourcc;
+    use smithay::backend::renderer::{ExportMem, Offscreen, Texture};
+    use smithay::utils::{Buffer, Rectangle};
+
+    let _gl = gl::lock();
+    let Some(mut renderer) = gl::surfaceless_renderer("kawase match") else {
+        return;
+    };
+    let (down, up, _) = crate::render::compile_blur_shaders(&mut renderer);
+    let (down, up) = (down.unwrap(), up.unwrap());
+    let kawase = crate::render::compile_kawase_program(&mut renderer).expect("compiles");
+    let (w, h) = (203, 117);
+    let pixels: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            let v = if (x / 7 + y / 5) % 2 == 0 { 255 } else { 0 };
+            [v, (x * 255 / w) as u8, (y * 255 / h) as u8, 255]
+        })
+        .collect();
+    let size = Size::<i32, Buffer>::from((w, h));
+    let blur = |renderer: &mut GlesRenderer, raw: bool| {
+        let mut a = renderer
+            .import_memory(&pixels, Fourcc::Abgr8888, size, false)
+            .unwrap();
+        let mut b: smithay::backend::renderer::gles::GlesTexture =
+            Offscreen::create_buffer(renderer, Fourcc::Abgr8888, size).unwrap();
+        crate::render::render_blur(
+            renderer,
+            raw.then_some(&kawase),
+            &down,
+            &up,
+            &mut a,
+            &mut b,
+            3.0,
+            3,
+        )
+        .unwrap();
+        let mapping = renderer
+            .copy_texture(&a, Rectangle::from_size(a.size()), Fourcc::Abgr8888)
+            .unwrap();
+        renderer.map_texture(&mapping).unwrap().to_vec()
+    };
+    use smithay::backend::renderer::ImportMem;
+    let old = blur(&mut renderer, false);
+    let new = blur(&mut renderer, true);
+    assert_eq!(old.len(), new.len());
+    let worst = old
+        .iter()
+        .zip(&new)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(
+        worst <= 2,
+        "the two paths differ by up to {worst} per channel"
+    );
+    assert!(
+        old.chunks(4).any(|p| p[0] != 0 && p[0] != 255),
+        "the input was blurred at all"
+    );
 }
