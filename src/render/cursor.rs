@@ -196,24 +196,19 @@ fn build_xcursor_elements(
     let key = if loaded { name } else { "default" };
     let cursor_frames = state.cursor.cursor_buffers.get(key).unwrap();
 
-    let frame_idx = if cursor_frames.total_duration_ms == 0 {
-        0
-    } else {
-        // Wrap within one cycle first, in u128, so a session that has run for
-        // more than 49.7 days does not jump the animation when u32 overflows.
-        let elapsed = (state.start_time.elapsed().as_millis()
-            % u128::from(cursor_frames.total_duration_ms)) as u32;
-        let mut acc = 0u32;
-        let mut idx = 0;
-        for (i, &(_, _, delay)) in cursor_frames.frames.iter().enumerate() {
-            acc += delay;
-            if elapsed < acc {
-                idx = i;
-                break;
-            }
-        }
-        idx
-    };
+    let frame_idx = cursor_frames
+        .frame_at(state.start_time.elapsed())
+        .map_or(0, |(idx, _)| idx);
+    if cursor_frames.total_duration_ms > 0
+        && state
+            .cursor
+            .anim_shown
+            .as_ref()
+            .is_none_or(|(shown, at)| shown != key || *at != frame_idx)
+    {
+        state.cursor.anim_shown = Some((key.to_string(), frame_idx));
+    }
+    let cursor_frames = state.cursor.cursor_buffers.get(key).unwrap();
 
     let (buffer, hotspot, _) = &cursor_frames.frames[frame_idx];
     let hotspot = *hotspot;

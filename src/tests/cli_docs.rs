@@ -151,6 +151,10 @@ const EXAMPLES: &[(&str, &[&str])] = &[
         ],
     ),
     ("syndr msg debug-counters", &["syndr msg debug-counters"]),
+    (
+        "syndr msg redraw-stats",
+        &["syndr msg redraw-stats", "syndr msg redraw-stats"],
+    ),
 ];
 
 /// Every example is checked against the real command tree. Renaming a command

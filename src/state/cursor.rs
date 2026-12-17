@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
@@ -23,6 +23,27 @@ pub struct CursorFrames {
     pub total_duration_ms: u32,
 }
 
+impl CursorFrames {
+    /// The frame shown `elapsed` into the session and the milliseconds left
+    /// before the next one; `None` for a static cursor.
+    pub fn frame_at(&self, elapsed: Duration) -> Option<(usize, u32)> {
+        if self.total_duration_ms == 0 {
+            return None;
+        }
+        // Wrap within one cycle first, in u128, so a session that has run for
+        // more than 49.7 days does not jump the animation when u32 overflows.
+        let into = (elapsed.as_millis() % u128::from(self.total_duration_ms)) as u32;
+        let mut acc = 0u32;
+        for (i, &(_, _, delay)) in self.frames.iter().enumerate() {
+            acc += delay;
+            if into < acc {
+                return Some((i, acc - into));
+            }
+        }
+        Some((0, 1))
+    }
+}
+
 /// Cursor-related state: current image, grab ownership, animation cache.
 pub struct CursorState {
     pub cursor_status: CursorImageStatus,
@@ -39,6 +60,11 @@ pub struct CursorState {
     pub exec_cursor_show_at: Option<Instant>,
     /// Loading cursor deadline.
     pub exec_cursor_deadline: Option<Instant>,
+    /// The animated cursor frame last composed (cursor name, frame index):
+    /// an animated cursor redraws when its frame changes, not on every vblank.
+    pub anim_shown: Option<(String, usize)>,
+    /// A timer is armed for the next cursor frame or loading-cursor step.
+    pub wake_armed: bool,
 }
 
 impl CursorState {
@@ -51,18 +77,21 @@ impl CursorState {
             cursor_buffers: HashMap::new(),
             exec_cursor_show_at: None,
             exec_cursor_deadline: None,
+            anim_shown: None,
+            wake_armed: false,
         }
     }
 
-    /// True if the current cursor is an animated xcursor (multiple frames with delays).
-    pub fn is_animated(&self) -> bool {
-        let name = match &self.cursor_status {
-            CursorImageStatus::Named(icon) => icon.name(),
-            _ => return false,
+    /// The frame of the current animated cursor `elapsed` into the session,
+    /// and how long that frame stays up.
+    pub fn animated_frame(&self, elapsed: Duration) -> Option<(&str, usize, Duration)> {
+        let CursorImageStatus::Named(icon) = &self.cursor_status else {
+            return None;
         };
-        self.cursor_buffers
-            .get(name)
-            .is_some_and(|cf| cf.total_duration_ms > 0)
+        let name = icon.name();
+        let frames = self.cursor_buffers.get(name)?;
+        let (idx, left_ms) = frames.frame_at(elapsed)?;
+        Some((name, idx, Duration::from_millis(u64::from(left_ms.max(1)))))
     }
 
     /// Load all xcursor animation frames by name and cache them.
@@ -91,8 +120,40 @@ impl CursorState {
 }
 
 impl Syndr {
-    pub fn cursor_is_animated(&self) -> bool {
-        self.cursor.is_animated()
+    /// The cursor needs a frame now: its animation moved to a frame not yet
+    /// composed, or the loading cursor reached its show time or deadline.
+    pub fn cursor_redraw_due(&self) -> bool {
+        let now = Instant::now();
+        if self.cursor.exec_cursor_show_at.is_some_and(|t| now >= t)
+            || self.cursor.exec_cursor_deadline.is_some_and(|t| now >= t)
+        {
+            return true;
+        }
+        self.cursor
+            .animated_frame(self.start_time.elapsed())
+            .is_some_and(|(name, idx, _)| {
+                self.cursor
+                    .anim_shown
+                    .as_ref()
+                    .is_none_or(|(shown, at)| shown != name || *at != idx)
+            })
+    }
+
+    /// When the cursor next needs a frame, if it ever does on its own.
+    pub fn cursor_next_wake(&self) -> Option<Duration> {
+        let now = Instant::now();
+        let exec = [
+            self.cursor.exec_cursor_show_at,
+            self.cursor.exec_cursor_deadline,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|t| t.saturating_duration_since(now));
+        let anim = self
+            .cursor
+            .animated_frame(self.start_time.elapsed())
+            .map(|(_, _, left)| left);
+        exec.chain(anim).min()
     }
 
     pub fn load_xcursor(&mut self, name: &str) -> Option<&CursorFrames> {

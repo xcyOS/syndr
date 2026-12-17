@@ -273,6 +273,11 @@ pub(crate) fn dispatch(request: Request, state: &mut Syndr) -> Reply {
         Request::State => Ok(cmd_state(state)),
         Request::Bindings => Ok(Response::Bindings(bindings_info(&state.config))),
         Request::DebugCounters => Ok(Response::DebugCounters(state.debug_counters())),
+        Request::RedrawStats => {
+            let mut stats = std::mem::take(&mut state.redraw_stats);
+            let report = stats.take(|root| state.surface_label(root));
+            Ok(Response::RedrawStats(report))
+        }
         // Handled in serve_connection, which has the raw stream Subscribe needs.
         Request::Subscribe => unreachable!("Subscribe is handled before dispatch"),
         Request::Focus(arg) => cmd_focus(arg, state),
