@@ -238,6 +238,10 @@ impl Syndr {
         );
         // ext-workspace output_enter is reconciled per frame in `refresh` (the
         // client hasn't bound the new wl_output global yet at this point).
+
+        // A replug ends a placeholder-only stretch, during which the heartbeat
+        // let itself lapse with callbacks still owed.
+        crate::render::arm_frame_heartbeat(self);
     }
 
     /// Backend-independent disconnect policy for an output. Runs whether the

@@ -14,7 +14,7 @@ use syndr::canvas;
 /// clients (EGL swap starvation) and stalling Xwayland ones (#141). 995ms (not a
 /// round 1s) matches niri so a per-second client still gets one.
 ///
-/// Must stay strictly shorter than the 1s fallback timer in `main.rs`, for the
+/// Must stay strictly shorter than FRAME_HEARTBEAT_PERIOD (1s), for the
 /// same `elapsed > throttle` reason — a round 1000ms would make every timer
 /// tick miss. udev-only: winit re-arms at 16ms.
 const FRAME_CALLBACK_THROTTLE: Duration = Duration::from_millis(995);
@@ -359,6 +359,23 @@ pub fn post_render(state: &mut crate::state::Syndr, output: &Output) {
     state.refresh_idle_inhibit();
 }
 
+/// Period of the off-screen heartbeat timer. Must stay strictly longer than
+/// FRAME_CALLBACK_THROTTLE, or smithay's `elapsed > throttle` gate never fires.
+const FRAME_HEARTBEAT_PERIOD: Duration = Duration::from_secs(1);
+
+/// Outputs the heartbeat may service: the virtual placeholders a full
+/// disconnect leaves behind have no DRM surface, so nothing composites and
+/// nothing releases the buffers a serviced client draws into. With every
+/// output a placeholder this is empty and the heartbeat goes quiet.
+fn heartbeat_outputs(state: &crate::state::Syndr) -> Vec<Output> {
+    state
+        .space
+        .outputs()
+        .filter(|o| !state.disconnected_outputs.contains(&o.name()))
+        .cloned()
+        .collect()
+}
+
 /// Idle-safety net for the off-screen heartbeat (#141): `post_render` only runs
 /// when an output renders, so an idle compositor would never service a
 /// mapped-but-off-screen surface. Shares FRAME_CALLBACK_THROTTLE with
@@ -371,16 +388,7 @@ pub fn post_render(state: &mut crate::state::Syndr, output: &Output) {
 /// doesn't gate them.
 pub fn send_frame_callbacks_fallback(state: &mut crate::state::Syndr) {
     let time = state.start_time.elapsed();
-    // Skip the virtual placeholders a full disconnect leaves behind: they have
-    // no DRM surface, so nothing composites and nothing releases the buffers a
-    // serviced client draws into. With every output a placeholder this leaves
-    // no output at all and the heartbeat goes quiet, which is the point.
-    let outputs: Vec<Output> = state
-        .space
-        .outputs()
-        .filter(|o| !state.disconnected_outputs.contains(&o.name()))
-        .cloned()
-        .collect();
+    let outputs = heartbeat_outputs(state);
 
     // Skip blanked outputs, matching the udev render loop's own skip: a layer
     // commit marks its output dirty unconditionally (unlike a window's), so
@@ -408,5 +416,95 @@ pub fn send_frame_callbacks_fallback(state: &mut crate::state::Syndr) {
     for cl in &state.canvas_layers {
         cl.surface
             .send_frame(output, time, Some(FRAME_CALLBACK_THROTTLE), |_, _| None);
+    }
+}
+
+fn holds_frame_callbacks(states: &smithay::wayland::compositor::SurfaceData) -> bool {
+    !states
+        .cached_state
+        .get::<smithay::wayland::compositor::SurfaceAttributes>()
+        .current()
+        .frame_callbacks
+        .is_empty()
+}
+
+/// Whether `surface` or any surface below it holds a frame callback not yet
+/// delivered.
+pub fn surface_tree_holds_frame_callbacks(
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> bool {
+    use smithay::wayland::compositor::{TraversalAction, with_surface_tree_downward};
+    let found = std::cell::Cell::new(false);
+    with_surface_tree_downward(
+        surface,
+        (),
+        |_, _, _| TraversalAction::DoChildren(()),
+        |_, states, _| found.set(found.get() || holds_frame_callbacks(states)),
+        |_, _, _| !found.get(),
+    );
+    found.get()
+}
+
+/// Whether [`send_frame_callbacks_fallback`] still has anything to service:
+/// some surface it walks holds an undelivered frame callback. Walks exactly
+/// the fallback's set, so a surface it never services (a panel on a blanked
+/// output, anything while only placeholders remain) does not keep the timer
+/// alive.
+pub fn frame_heartbeat_needed(state: &crate::state::Syndr) -> bool {
+    let outputs = heartbeat_outputs(state);
+    if outputs.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    for layer_output in outputs
+        .iter()
+        .filter(|o| !state.dpms_off_outputs.contains(o))
+    {
+        for layer_surface in layer_map_for_output(layer_output).layers() {
+            layer_surface.with_surfaces(|_, states| found |= holds_frame_callbacks(states));
+        }
+    }
+    for window in state.stage.windows().filter_map(|w| w.client()) {
+        if found {
+            return true;
+        }
+        window.with_surfaces(|_, states| found |= holds_frame_callbacks(states));
+    }
+    for cl in &state.canvas_layers {
+        if found {
+            return true;
+        }
+        cl.surface
+            .with_surfaces(|_, states| found |= holds_frame_callbacks(states));
+    }
+    found
+}
+
+/// Register the heartbeat timer unless it already runs. It re-arms itself only
+/// while [`frame_heartbeat_needed`], so a session where no client waits on a
+/// frame callback has no periodic wakeup at all; the next commit that requests
+/// one arms it again. No-op until `frame_heartbeat_enabled` (set by `main`, so
+/// the test fixture's wall-clock-sensitive frame assertions stay
+/// deterministic).
+pub fn arm_frame_heartbeat(state: &mut crate::state::Syndr) {
+    use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+    if !state.frame_heartbeat_enabled || state.frame_heartbeat_armed {
+        return;
+    }
+    let inserted = state.loop_handle.insert_source(
+        Timer::from_duration(FRAME_HEARTBEAT_PERIOD),
+        |_, _, data: &mut crate::state::Syndr| {
+            send_frame_callbacks_fallback(data);
+            if frame_heartbeat_needed(data) {
+                TimeoutAction::ToDuration(FRAME_HEARTBEAT_PERIOD)
+            } else {
+                data.frame_heartbeat_armed = false;
+                TimeoutAction::Drop
+            }
+        },
+    );
+    match inserted {
+        Ok(_) => state.frame_heartbeat_armed = true,
+        Err(e) => tracing::warn!("frame heartbeat timer: {e}"),
     }
 }

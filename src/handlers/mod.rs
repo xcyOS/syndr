@@ -987,6 +987,9 @@ impl OutputPowerHandler for Syndr {
         // when the udev render loop drains `pending_dpms`.
         if on {
             self.dpms_off_outputs.remove(output);
+            // Panels on a blanked output kept their callbacks while the
+            // heartbeat lapsed.
+            crate::render::arm_frame_heartbeat(self);
         } else {
             self.dpms_off_outputs.insert(output.clone());
             self.keep_lock_frames_while_pending();

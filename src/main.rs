@@ -410,18 +410,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Drives the off-screen frame-callback heartbeat when no rendering is
-    // happening (#141); see send_frame_callbacks_fallback. Must stay strictly
-    // longer than FRAME_CALLBACK_THROTTLE (995ms), or smithay's `elapsed >
-    // throttle` gate never fires.
-    event_loop.handle().insert_source(
-        smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_secs(1)),
-        |_, _, data: &mut Syndr| {
-            crate::render::send_frame_callbacks_fallback(data);
-            smithay::reexports::calloop::timer::TimeoutAction::ToDuration(
-                std::time::Duration::from_secs(1),
-            )
-        },
-    )?;
+    // happening (#141). Armed on demand: it runs only while some surface waits
+    // on a frame callback (see arm_frame_heartbeat), so an idle session has no
+    // 1 Hz wakeup.
+    data.frame_heartbeat_enabled = true;
+    crate::render::arm_frame_heartbeat(&mut data);
 
     // Built-in night light: one look a minute (a few µs), only while enabled
     // or while a correction is still shown.

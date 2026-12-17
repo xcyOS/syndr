@@ -1258,6 +1258,13 @@ pub struct Syndr {
     /// render_frame, so it's only meaningful on a single-output profiling
     /// session — with multiple outputs the count splits across them.
     pub commits_since_render: u32,
+    /// Whether the off-screen frame-callback heartbeat timer is registered
+    /// ([`Self::arm_frame_heartbeat`]). It drops itself once no surface holds
+    /// an undelivered frame callback, so an idle session has no periodic
+    /// wakeup.
+    pub frame_heartbeat_armed: bool,
+    /// Gates [`crate::render::arm_frame_heartbeat`]; set by `main` only.
+    pub frame_heartbeat_enabled: bool,
     /// Output the pointer is on (for input routing).
     pub focused_output: Option<Output>,
     /// Output a gesture started on (pinned for the gesture's duration).

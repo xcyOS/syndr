@@ -426,6 +426,8 @@ impl Syndr {
             hover_viewport: None,
             hover_follows_camera: true,
             commits_since_render: 0,
+            frame_heartbeat_armed: false,
+            frame_heartbeat_enabled: false,
             focused_output: None,
             gesture_output: None,
             pre_exited_fullscreen: None,

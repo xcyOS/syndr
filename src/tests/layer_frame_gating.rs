@@ -484,3 +484,56 @@ fn a_window_still_follows_the_on_screen_off_screen_geometry_rule() {
         "panning the window off-screen throttles it"
     );
 }
+
+/// The heartbeat timer used to tick once a second for the whole session, idle
+/// or not. It now lives only while some surface waits on a frame callback the
+/// fallback would service: nothing owed means no wakeup.
+#[test]
+fn the_heartbeat_is_needed_only_while_a_callback_is_owed() {
+    let mut f = Fixture::new();
+    let output = f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let bar = map_layer(&mut f, id, None, zwlr_layer_shell_v1::Layer::Top, "bar");
+    let window = map_window(&mut f, id, "app", (400, 300));
+    crate::render::post_render(f.state(), &output);
+    f.roundtrip(id);
+    assert!(
+        !crate::render::frame_heartbeat_needed(f.state()),
+        "an idle session owes no callback, so the timer must lapse"
+    );
+
+    let frame = request_frame(&mut f, id, &window);
+    assert!(crate::render::frame_heartbeat_needed(f.state()));
+    f.state().start_time -= Duration::from_millis(1000);
+    crate::render::send_frame_callbacks_fallback(f.state());
+    f.roundtrip(id);
+    assert!(delivered(&frame));
+    assert!(!crate::render::frame_heartbeat_needed(f.state()));
+
+    // A panel the fallback skips (blanked output) must not keep it alive.
+    f.state().dpms_off_outputs.insert(output.clone());
+    let _bar_frame = request_frame(&mut f, id, &bar);
+    assert!(
+        !crate::render::frame_heartbeat_needed(f.state()),
+        "a callback the fallback will never service is no reason to wake"
+    );
+    f.state().dpms_off_outputs.remove(&output);
+    assert!(crate::render::frame_heartbeat_needed(f.state()));
+}
+
+/// A commit that requests a frame callback re-arms a lapsed heartbeat.
+#[test]
+fn a_frame_request_arms_the_heartbeat() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let window = map_window(&mut f, id, "app", (400, 300));
+    f.state().frame_heartbeat_enabled = true;
+    assert!(!f.state().frame_heartbeat_armed);
+
+    let _frame = request_frame(&mut f, id, &window);
+    assert!(
+        f.state().frame_heartbeat_armed,
+        "the commit carrying wl_surface.frame must wake the heartbeat"
+    );
+}
