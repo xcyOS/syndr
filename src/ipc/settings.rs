@@ -43,10 +43,7 @@ fn reload_after_write(
     config_path: &std::path::Path,
     layer_path: &std::path::Path,
 ) {
-    state.config_file_mtime = [config_path, layer_path]
-        .into_iter()
-        .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-        .max();
+    state.config_file_mtime = syndr::config::layers::stamp(config_path, layer_path);
     state.reload_config();
 }
 

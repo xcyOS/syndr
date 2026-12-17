@@ -263,6 +263,16 @@ pub fn update_background_element(
     if let Some(bg) = state.render.cached_bg.get_mut(&output_name) {
         bg.update(&frame);
     }
+    if let Some(dots) = state.render.dots_overlay.get_mut(&output_name) {
+        dots.resize(canvas_area, None);
+        // only a camera move changes the dots: no push (and no damage) otherwise
+        if camera_moved {
+            dots.update_uniforms(vec![Uniform::new(
+                "u_camera",
+                (cur_camera.x as f32, cur_camera.y as f32),
+            )]);
+        }
+    }
     (camera_moved, zoom_changed, animate_due || velocity_stale)
 }
 
@@ -351,6 +361,8 @@ pub fn init_background(
             BackgroundKind::Default => init_shader_bg(state, renderer, initial_size, output_name),
         };
 
+    init_dots_overlay(state, renderer, initial_size, output_name);
+
     match outcome {
         Some(Ok(())) => state.clear_error(crate::state::ErrorSource::Background),
         Some(Err(msg)) => state.set_error(crate::state::ErrorSource::Background, msg),
@@ -361,6 +373,66 @@ pub fn init_background(
 /// `type = "none"`: cache a [`BgKind::None`] sentinel so the lazy re-init stops
 /// re-firing. Reset shader-mode flags so a prior animated bg stops forcing
 /// per-frame redraws.
+/// The `[background] dots` overlay for `output_name`, or none when it is off.
+/// Its pixels between the dots are discarded and it carries no opaque region,
+/// so it costs a few blended pixels and hides nothing beneath it.
+fn init_dots_overlay(
+    state: &mut crate::state::Syndr,
+    renderer: &mut GlesRenderer,
+    initial_size: Size<i32, Logical>,
+    output_name: &str,
+) {
+    if !state.config.background.dots {
+        state.render.dots_overlay.remove(output_name);
+        return;
+    }
+    let shader = match state.render.dots_shader.clone() {
+        Some(s) => s,
+        None => match renderer.compile_custom_pixel_shader(syndr::config::DOTS_SHADER, BG_UNIFORMS)
+        {
+            Ok(s) => {
+                state.render.dots_shader = Some(s.clone());
+                s
+            }
+            Err(e) => {
+                tracing::error!("dots overlay shader: {e}");
+                return;
+            }
+        },
+    };
+    let elem = PixelShaderElement::new(
+        shader,
+        Rectangle::from_size(initial_size),
+        None,
+        1.0,
+        vec![
+            Uniform::new("u_camera", (0.0f32, 0.0f32)),
+            Uniform::new("u_time", 0.0f32),
+            Uniform::new("u_zoom", 1.0f32),
+            Uniform::new("u_camera_velocity", (0.0f32, 0.0f32)),
+            Uniform::new("u_zoom_velocity", 0.0f32),
+        ],
+        Kind::Unspecified,
+    );
+    state
+        .render
+        .dots_overlay
+        .insert(output_name.to_string(), elem);
+}
+
+/// The dots overlay's element for this frame, rescaled like the shader bg.
+pub fn dots_overlay_element(
+    state: &crate::state::Syndr,
+    output_name: &str,
+    zoom: f64,
+) -> Option<OutputRenderElements> {
+    let e = state.render.dots_overlay.get(output_name)?;
+    let origin = Point::<i32, Physical>::from((0, 0));
+    Some(OutputRenderElements::Background(
+        RescaleRenderElement::from_element(e.clone(), origin, zoom),
+    ))
+}
+
 fn init_none_bg(state: &mut crate::state::Syndr, output_name: &str) {
     state.render.background_is_animated = false;
     state.render.background_uses_camera = false;

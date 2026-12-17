@@ -19,6 +19,10 @@ pub struct RenderCache {
     pub fill_shader: Option<GlesPixelProgram>,
     pub corner_clip_shader: Option<GlesTexProgram>,
     pub background_shader: Option<GlesPixelProgram>,
+    /// The compiled `[background] dots` overlay, shared by every output.
+    pub dots_shader: Option<GlesPixelProgram>,
+    /// Per output: the dots overlay, drawn just above the background.
+    pub dots_overlay: HashMap<String, PixelShaderElement>,
     /// `u_time` is referenced — drives per-frame redraws.
     pub background_is_animated: bool,
     /// `u_camera` is referenced — gates camera-driven uniform pushes so a
@@ -95,6 +99,8 @@ impl RenderCache {
             fill_shader: None,
             corner_clip_shader: None,
             background_shader: None,
+            dots_shader: None,
+            dots_overlay: HashMap::new(),
             background_is_animated: false,
             background_uses_camera: false,
             background_uses_zoom: false,
@@ -196,6 +202,7 @@ impl RenderCache {
     /// of reusing a stale element with the previous geometry.
     pub fn remove_output(&mut self, output_name: &str) {
         self.cached_bg.remove(output_name);
+        self.dots_overlay.remove(output_name);
         self.remove_blur_caches(output_name);
         self.background_last_animate.remove(output_name);
         self.cached_error_bar.remove(output_name);

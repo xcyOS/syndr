@@ -160,6 +160,7 @@ impl Syndr {
                 }
 
                 if let Some(action) = state.config.lookup(modifiers, sym) {
+                    state.bound_keysym = sym.raw();
                     state.suppressed_keys.insert(keycode_u32);
                     return FilterResult::Intercept(Some(action.clone()));
                 }
@@ -169,6 +170,7 @@ impl Syndr {
                     && raw_sym != sym
                     && let Some(action) = state.config.lookup(modifiers, raw_sym)
                 {
+                    state.bound_keysym = raw_sym.raw();
                     state.suppressed_keys.insert(keycode_u32);
                     return FilterResult::Intercept(Some(action.clone()));
                 }
@@ -209,7 +211,7 @@ impl Syndr {
 
         if let Some(ref action) = action.flatten() {
             // Set up key repeat for repeatable actions
-            if action.is_repeatable() {
+            if action.repeats_on(self.bound_keysym) {
                 let delay = std::time::Duration::from_millis(self.config.repeat_delay as u64);
                 self.held_action = Some((
                     keycode_u32,

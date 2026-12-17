@@ -1138,6 +1138,15 @@ pub fn compose_frame(
         vec![]
     };
 
+    let bg_elements: Vec<OutputRenderElements> = if fullscreen_conceals {
+        bg_elements
+    } else {
+        crate::render::background::dots_overlay_element(state, &output.name(), zoom)
+            .into_iter()
+            .chain(bg_elements)
+            .collect()
+    };
+
     #[cfg(feature = "profile-with-tracy")]
     let _layers_span = tracy_client::span!("compose::layers");
     let (overlay_elements, overlay_blur) = build_layer_elements(

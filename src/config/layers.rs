@@ -34,6 +34,16 @@ pub fn settings_path() -> PathBuf {
     settings_path_for(&super::config_path())
 }
 
+/// What the hot-reload watch compares: each file's mtime, `None` when absent.
+/// Per file, not the newest of the two: a config created with an older mtime
+/// than the layer (`cp -p`, an unpacked dotfile) or a deleted config must
+/// still reload.
+pub type Stamp = [Option<std::time::SystemTime>; 2];
+
+pub fn stamp(config_path: &Path, settings_path: &Path) -> Stamp {
+    [config_path, settings_path].map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+}
+
 /// The config text with the settings layer applied, plus a warning when the
 /// layer is present but unreadable or invalid (it is then left out, never
 /// allowed to take the base config down with it). A missing base is empty.
@@ -447,6 +457,28 @@ pub fn layer_keys(layer: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_config_older_than_the_layer_still_changes_the_stamp() {
+        let dir = std::env::temp_dir().join(format!("syndr-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (config, layer) = (dir.join("config.toml"), dir.join(SETTINGS_FILE));
+        std::fs::write(&layer, "").unwrap();
+        let before = super::stamp(&config, &layer);
+        std::fs::write(&config, "").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        std::fs::File::options()
+            .write(true)
+            .open(&config)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let created = super::stamp(&config, &layer);
+        assert_ne!(before, created);
+        std::fs::remove_file(&config).unwrap();
+        assert_eq!(before, super::stamp(&config, &layer));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::*;
 
     #[test]

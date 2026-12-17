@@ -697,6 +697,30 @@ Default: `0.95`
 
 open/close grow/shrink amplitude (1 = fade only)
 
+## `[night_light]`
+
+### `enabled`
+
+Default: `false`
+
+A warmer screen at night, built in: syndr writes the CRTC gamma LUT itself, so no wlsunset or gammastep runs. A gamma-control client (wlsunset, a calibration tool) still wins on the outputs it holds. Settings apps (yarro, `xcy nightlight`) set these through `syndr msg settings`.
+
+### `temperature`
+
+Default: `4000`
+
+Colour temperature at night in kelvin, 1000-6500 (6500 = no change).
+
+### `start`
+
+Default: `"20:00"`
+
+Local times the night starts and ends ("HH:MM"); the span may wrap past midnight, and start = end keeps it on all day.
+
+### `end`
+
+Default: `"07:00"`
+
 ## `[background]`
 
 ### `type`
@@ -720,7 +744,26 @@ path = "~/Pictures/Wallpapers/wallpaper.jpg"
 type = "none"  # render no built-in background (path ignored), so a
                # wlr-layer-shell wallpaper daemon (swaybg, swww, mpvpaper for live video)
                # is the wallpaper. Launch it yourself; see docs/shaders.md.
+
+type = "dots"  # "none" plus the dot grid on top: the dots scroll with the
+               # canvas over a layer-shell wallpaper (a shell's or swaybg's)
 ```
+
+### `path`
+
+Default: `""`
+
+The source of type shader, tile and wallpaper (an image or a .glsl file), and the image a shader samples. Settings apps write these through `syndr msg settings set background.path ...`.
+
+### `texture`
+
+Default: `""`
+
+### `dots`
+
+Default: `false`
+
+Draw the dot grid over any background, see-through. Only the dots are drawn (the pixels between them are skipped) and they repaint only when the view moves, so the overlay costs next to nothing.
 
 A shader can also sample an image through `texture`. See docs/shaders.md.
 

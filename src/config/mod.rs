@@ -301,6 +301,8 @@ pub struct Config {
     pub remember_layout_per_window: bool,
     pub autostart: Vec<String>,
     pub xdg_autostart: crate::xdg_autostart::XdgAutostart,
+    /// Built-in night light through the CRTC gamma LUT.
+    pub night_light: crate::night_light::NightLight,
     pub cursor_theme: Option<String>,
     pub cursor_size: Option<u32>,
     /// Cursor opacity on non-active outputs (0.0 = hidden, 1.0 = full).
@@ -578,6 +580,25 @@ impl Config {
             }
         };
 
+        let night_light = {
+            let d = crate::night_light::NightLight::default();
+            let n = &raw.night_light;
+            let mut time = |key: &str, v: &Option<String>, def: u32| match v.as_deref() {
+                None => def,
+                Some(s) => crate::night_light::parse_hhmm(s).unwrap_or_else(|| {
+                    warn_and_collect!(
+                        "config: night_light.{key} '{s}' is not HH:MM, using default"
+                    );
+                    def
+                }),
+            };
+            crate::night_light::NightLight {
+                enabled: n.enabled.unwrap_or(d.enabled),
+                temperature: n.temperature.unwrap_or(d.temperature).clamp(1000, 6500),
+                start: time("start", &n.start, d.start),
+                end: time("end", &n.end, d.end),
+            }
+        };
         let xdg_autostart = match raw.xdg_autostart.as_deref() {
             None => crate::xdg_autostart::XdgAutostart::Auto,
             Some(s) => crate::xdg_autostart::XdgAutostart::parse(s).unwrap_or_else(|| {
@@ -798,6 +819,8 @@ impl Config {
             transparent_shader: raw.background.transparent_shader.unwrap_or(false),
             cache_budget_mb: raw.background.cache_budget_mb.unwrap_or(128),
             animate_fps: raw.background.animate_fps.unwrap_or(0).min(1000),
+            dots: raw.background.dots.unwrap_or(false)
+                || raw.background.kind.as_deref() == Some("dots"),
             kind: resolve_background_kind(raw.background, &mut errors),
         };
 
@@ -1324,6 +1347,7 @@ impl Config {
             navigation_bookmarks,
             autostart: raw.autostart.unwrap_or_default(),
             xdg_autostart,
+            night_light,
             env: raw.env,
             child_env,
             window_rules,
@@ -1471,6 +1495,7 @@ fn resolve_background_kind(
         transparent_shader: _,
         cache_budget_mb: _,
         animate_fps: _,
+        dots: _,
     } = raw;
     let texture = texture.as_deref().map(expand_tilde);
     if let Some(t) = kind.as_deref() {
@@ -1486,6 +1511,8 @@ fn resolve_background_kind(
             // on the tile/wallpaper types. Not worth a persistent error-bar
             // warning, since the background renders exactly as asked (nothing).
             ("none", _) => BackgroundKind::None,
+            // the overlay alone, over a layer-shell wallpaper (`dots` above)
+            ("dots", _) => BackgroundKind::None,
             (_, None) => {
                 collect_warn(
                     errors,
