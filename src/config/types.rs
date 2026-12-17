@@ -136,6 +136,17 @@ impl Action {
         )
     }
 
+    /// Whether holding the key bound to `keysym` repeats the action. A held
+    /// spawn on an ordinary key opened a window per auto-repeat (40 file
+    /// managers from one held Mod+E); only media keys (XF86 volume,
+    /// brightness, …), which are held to change a level, repeat a spawn.
+    pub fn repeats_on(&self, keysym: u32) -> bool {
+        match self {
+            Action::Spawn(_) => is_xf86_keysym(keysym),
+            _ => self.is_repeatable(),
+        }
+    }
+
     /// Actions the fullscreen guard lets run in place — everything else
     /// exits fullscreen before executing.
     pub fn runs_during_fullscreen(&self) -> bool {
@@ -1533,6 +1544,10 @@ pub enum OutputMode {
 /// Built-in dot grid shader — used when no background source is configured.
 pub const DEFAULT_SHADER: &str = include_str!("../shaders/dot_grid.glsl");
 
+/// The dot grid with no background of its own, drawn over any background
+/// (`dots = true`, or `type = "dots"` over a layer-shell wallpaper).
+pub const DOTS_SHADER: &str = include_str!("../shaders/dot_overlay.glsl");
+
 /// Background source. The three image-bearing variants are intentionally
 /// orthogonal to "animated vs not" — animation is detected from the shader
 /// source (`u_time`) or, in future, from file extensions for tile/wallpaper.
@@ -1581,11 +1596,30 @@ pub struct BackgroundConfig {
     /// the refresh rate, and between animation ticks the compositor reuses the
     /// composited result instead of re-evaluating the shader.
     pub animate_fps: u32,
+    /// Draw the dot grid over the background: see-through, scrolling with the
+    /// canvas. `type = "dots"` is `type = "none"` with this on.
+    pub dots: bool,
+}
+
+/// XF86 function keysyms (media, brightness, volume): 0x1008FF00..=0x1008FFFF.
+pub fn is_xf86_keysym(keysym: u32) -> bool {
+    (0x1008_FF00..=0x1008_FFFF).contains(&keysym)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_spawn_repeats_only_on_media_keys() {
+        let spawn = Action::Spawn("kitty".into());
+        assert!(!spawn.repeats_on(0x0065), "Mod+E held must open one window");
+        assert!(!spawn.repeats_on(0xff0d), "Return");
+        assert!(spawn.repeats_on(0x1008_FF13), "XF86AudioRaiseVolume");
+        assert!(spawn.repeats_on(0x1008_FF02), "XF86MonBrightnessUp");
+        assert!(Action::ZoomIn.repeats_on(0x002b));
+        assert!(!Action::CloseWindow.repeats_on(0x1008_FF13));
+    }
 
     #[test]
     fn runs_during_fullscreen_allowlist() {

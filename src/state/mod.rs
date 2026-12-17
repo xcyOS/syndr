@@ -1117,6 +1117,9 @@ pub struct Syndr {
     /// without press" — games / Discord / state-tracking apps break, and
     /// launchers leak the trigger key into the previously focused window.
     pub suppressed_keys: HashSet<u32>,
+    /// The keysym of the binding the last intercepted press matched: decides
+    /// whether a held spawn repeats ([`Action::repeats_on`]).
+    pub bound_keysym: u32,
 
     /// Mouse buttons currently held down. Cleared on VT switch and session
     /// pause alongside `suppressed_keys`.
@@ -1446,6 +1449,7 @@ impl Syndr {
             ("shadow_cache", self.render.shadow_cache.len()),
             ("border_cache", self.render.border_cache.len()),
             ("cached_bg", self.render.cached_bg.len()),
+            ("dots_overlay", self.render.dots_overlay.len()),
             ("capture_state", self.render.capture_state.len()),
             ("cached_tile_chunks", self.render.cached_tile_chunks.len()),
             (

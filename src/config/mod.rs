@@ -798,6 +798,8 @@ impl Config {
             transparent_shader: raw.background.transparent_shader.unwrap_or(false),
             cache_budget_mb: raw.background.cache_budget_mb.unwrap_or(128),
             animate_fps: raw.background.animate_fps.unwrap_or(0).min(1000),
+            dots: raw.background.dots.unwrap_or(false)
+                || raw.background.kind.as_deref() == Some("dots"),
             kind: resolve_background_kind(raw.background, &mut errors),
         };
 
@@ -1471,6 +1473,7 @@ fn resolve_background_kind(
         transparent_shader: _,
         cache_budget_mb: _,
         animate_fps: _,
+        dots: _,
     } = raw;
     let texture = texture.as_deref().map(expand_tilde);
     if let Some(t) = kind.as_deref() {
@@ -1486,6 +1489,8 @@ fn resolve_background_kind(
             // on the tile/wallpaper types. Not worth a persistent error-bar
             // warning, since the background renders exactly as asked (nothing).
             ("none", _) => BackgroundKind::None,
+            // the overlay alone, over a layer-shell wallpaper (`dots` above)
+            ("dots", _) => BackgroundKind::None,
             (_, None) => {
                 collect_warn(
                     errors,
