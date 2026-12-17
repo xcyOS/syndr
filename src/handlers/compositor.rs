@@ -334,6 +334,15 @@ impl CompositorHandler for Syndr {
         // Without this, bbox_from_surface_tree returns 0x0.
         smithay::backend::renderer::utils::on_commit_buffer_handler::<Syndr>(surface);
 
+        // The off-screen heartbeat sleeps while nobody waits on a frame
+        // callback; a commit that asks for one wakes it.
+        if self.frame_heartbeat_enabled
+            && !self.frame_heartbeat_armed
+            && crate::render::surface_tree_holds_frame_callbacks(surface)
+        {
+            crate::render::arm_frame_heartbeat(self);
+        }
+
         // Accumulate `wl_surface.attach` offset onto the DnD icon so it
         // stays anchored to the client's grab point.
         if matches!(&self.dnd_icon, Some(icon) if &icon.surface == surface) {

@@ -383,3 +383,28 @@ fn reload_keeps_the_displays_children_are_pointed_at() {
     );
     assert_eq!(env.get("DISPLAY").map(String::as_str), Some(":3"));
 }
+
+/// The minute tick lives only while the night light has work: off and with no
+/// correction left on screen it lapses, and a reload turning it on re-arms it.
+#[test]
+fn the_night_light_tick_runs_only_while_it_has_work() {
+    let mut f = Fixture::new();
+    assert!(!f.state().night_light_tick_needed());
+    f.state()
+        .night_light_shown
+        .insert("HEADLESS-1".into(), Some(4000));
+    assert!(
+        f.state().night_light_tick_needed(),
+        "a correction still shown has to be lifted"
+    );
+    f.state().night_light_shown.clear();
+
+    assert!(!f.state().night_light_timer_armed);
+    f.state()
+        .reload_config_from_contents("[night_light]\nenabled = true\n");
+    assert!(f.state().night_light_tick_needed());
+    assert!(
+        f.state().night_light_timer_armed,
+        "turning it on must start the minute tick"
+    );
+}

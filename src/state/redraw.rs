@@ -207,6 +207,11 @@ impl Syndr {
     /// including it here would read as permanently due and defeat the idle fast
     /// path (see `background_render_eligible_outputs`).
     pub fn background_animation_due_any(&self) -> bool {
+        // Runs on every event-loop wakeup: a static background answers before
+        // any per-output fullscreen probe or name allocation.
+        if !self.render.background_is_animated {
+            return false;
+        }
         self.background_render_eligible_outputs()
             .any(|o| self.background_animation_due(&o.name()))
     }

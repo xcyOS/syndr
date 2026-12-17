@@ -865,3 +865,23 @@ fn unplugging_a_monitor_dismisses_an_open_menu() {
         "the keyboard must go back to the menu's window"
     );
 }
+
+/// The night-light LUT dies with the CRTC. A last monitor replugged inside the
+/// minute (its placeholder never leaves the space, so the per-tick retain never
+/// sees it go) kept reading as already corrected and stayed neutral all night.
+#[test]
+fn unplugging_forgets_the_night_light_shown_on_that_output() {
+    let mut f = Fixture::new();
+    let output = f.add_output(1, (1920, 1080));
+    f.add_output(2, (1280, 720));
+    f.state()
+        .night_light_shown
+        .insert(output.name(), Some(3400));
+
+    f.remove_output(&output);
+
+    assert!(
+        !f.state().night_light_shown.contains_key(&output.name()),
+        "a replug must re-apply the correction to the fresh CRTC"
+    );
+}

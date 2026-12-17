@@ -37,9 +37,12 @@ pub use elements::{
 };
 pub use error_bar::ErrorBarCache;
 pub use lifecycle::{
-    post_render, refresh_ext_workspaces, refresh_foreign_toplevels, send_frame_callbacks_fallback,
+    arm_frame_heartbeat, occluded_windows, post_render, post_render_with_occlusion,
+    refresh_ext_workspaces, refresh_foreign_toplevels, surface_tree_holds_frame_callbacks,
     take_presentation_feedback, update_primary_scanout_output,
 };
+#[cfg(test)]
+pub use lifecycle::{frame_heartbeat_needed, send_frame_callbacks_fallback};
 pub use screenshot::capture_region_to_png;
 pub use shader_chunks::ShaderChunkCache;
 pub use shaders::{
