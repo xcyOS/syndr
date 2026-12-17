@@ -322,13 +322,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let config_path = syndr::config::config_path();
         let settings_path = syndr::config::layers::settings_path();
-        // The newer of the two files: a save to either advances it.
-        let layered_mtime = move || {
-            [&config_path, &settings_path]
-                .into_iter()
-                .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-                .max()
-        };
+        let layered_mtime = move || syndr::config::layers::stamp(&config_path, &settings_path);
         data.config_file_mtime = layered_mtime();
         let config_path = syndr::config::config_path();
         // Resolve symlinks so a config linked from a dotfiles repo is watched at
@@ -337,13 +331,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let watch_path =
             std::fs::canonicalize(&config_path).unwrap_or_else(|_| config_path.clone());
         let config_dir = watch_path.parent().map(|p| p.to_owned());
+        // A missing directory would disable the watch for the whole session,
+        // so a config written later (or the first settings write) never
+        // reloaded.
+        if let Some(dir) = &config_dir
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            tracing::warn!("cannot create {dir:?}: {e}");
+        }
         let config_name = watch_path.file_name().map(|n| n.to_owned());
 
         match (config_dir, Inotify::init()) {
             (Some(config_dir), Ok(mut inotify)) => {
                 if let Err(e) = inotify.watches().add(
                     &config_dir,
-                    WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::CREATE,
+                    WatchMask::CLOSE_WRITE
+                        | WatchMask::MOVED_TO
+                        | WatchMask::CREATE
+                        | WatchMask::DELETE
+                        | WatchMask::MOVED_FROM,
                 ) {
                     tracing::warn!("Config hot-reload disabled: cannot watch {config_dir:?}: {e}");
                 } else {
@@ -373,10 +379,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     };
                                     // One save can emit several events (e.g. CREATE +
                                     // MOVED_TO on an atomic rename); reload only when
-                                    // the file's mtime actually advances.
+                                    // either file's stamp changes.
                                     if touched {
                                         let mtime = layered_mtime();
-                                        if mtime != data.config_file_mtime && mtime.is_some() {
+                                        if mtime != data.config_file_mtime {
                                             data.config_file_mtime = mtime;
                                             data.reload_config();
                                         }

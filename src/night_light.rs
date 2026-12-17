@@ -108,7 +108,10 @@ mod tests {
         assert!(!is_night(12 * 60, s, e));
         assert!(is_night(s, s, e) && !is_night(e, s, e));
         assert!(is_night(13 * 60, 12 * 60, 14 * 60), "a daytime span");
-        assert!(is_night(0, 0, 0) && is_night(900, 600, 600), "start = end: always");
+        assert!(
+            is_night(0, 0, 0) && is_night(900, 600, 600),
+            "start = end: always"
+        );
     }
 
     #[test]

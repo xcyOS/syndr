@@ -1194,7 +1194,7 @@ pub struct Syndr {
     /// CRTCs whose currently scanned-out frame was composed as a lock frame.
     pub lock_frame_on_screen: HashSet<crtc::Handle>,
 
-    pub config_file_mtime: Option<std::time::SystemTime>,
+    pub config_file_mtime: syndr::config::layers::Stamp,
     /// `(config, settings layer)` paths in place of the real ones; set by
     /// tests so a reload never reads the developer's own config.
     pub config_files_override: Option<(std::path::PathBuf, std::path::PathBuf)>,

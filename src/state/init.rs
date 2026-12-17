@@ -415,7 +415,7 @@ impl Syndr {
             lock_confirm_timer: None,
             lock_frame_queued: HashSet::new(),
             lock_frame_on_screen: HashSet::new(),
-            config_file_mtime: None,
+            config_file_mtime: [None, None],
             config_files_override: None,
             last_animation_tick: Instant::now(),
             last_pointer_delivery: None,
