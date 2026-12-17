@@ -673,7 +673,8 @@ fn try_init_texture_bg(
         ));
     }
 
-    let (texture, w, h, has_transparency) = load_image_to_texture(renderer, path)?;
+    let (texture, w, h, has_transparency) =
+        cached_image_texture(&mut state.render.image_textures, renderer, path)?;
 
     let mirror = matches!(mode, TextureBgMode::Tile) && state.config.background.mirror_tile;
     let shader_slot = match (mode, mirror) {
@@ -780,7 +781,7 @@ fn try_init_textured_shader_bg(
         std::fs::read_to_string(path).map_err(|e| format!("background shader '{path}': {e}"))?;
     let shader = compile_textured_bg_shader(renderer, &src)
         .map_err(|e| format!("background shader '{path}': {e}"))?;
-    let (tex, w, h, _) = load_image_to_texture(renderer, texture)?;
+    let (tex, w, h, _) = cached_image_texture(&mut state.render.image_textures, renderer, texture)?;
 
     let area = Rectangle::from_size(initial_size);
     let time_secs = state.start_time.elapsed().as_secs_f32();
@@ -826,12 +827,110 @@ fn try_init_textured_shader_bg(
     Ok(())
 }
 
-/// Returns `(texture, width, height, has_transparency)`. `has_transparency`
-/// drops the opaque fast path so sub-255-alpha pixels blend over the layer below.
-fn load_image_to_texture(
+/// A decoded image on the GPU: texture, width, height, has_transparency.
+pub type ImageTexture = (GlesTexture, i32, i32, bool);
+
+/// Background images already on the GPU, keyed by path, size and mtime.
+///
+/// Every output used to decode and upload its own copy of the wallpaper,
+/// and every reload and canvas screenshot decoded it again: two monitors
+/// held two textures, and each decode left its RGBA buffer and the PNG
+/// scratch in the heap. At most [`ImageTextures::KEEP`] images stay: the
+/// wallpaper and a textured shader's texture.
+pub struct ImageTextures<T = ImageTexture> {
+    entries: Vec<(ImageKey, T)>,
+}
+
+impl<T> Default for ImageTextures<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+/// Path plus the file's length and mtime, so an image rewritten in place
+/// is decoded again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageKey {
+    path: String,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl ImageKey {
+    pub fn of(path: &str) -> Self {
+        let meta = std::fs::metadata(path).ok();
+        Self {
+            path: path.to_owned(),
+            len: meta.as_ref().map_or(0, |m| m.len()),
+            modified: meta.and_then(|m| m.modified().ok()),
+        }
+    }
+}
+
+impl<T: Clone> ImageTextures<T> {
+    pub const KEEP: usize = 2;
+
+    pub fn get(&self, key: &ImageKey) -> Option<T> {
+        self.entries
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, t)| t.clone())
+    }
+
+    /// Keep `texture`; the oldest entry goes past [`Self::KEEP`], and any
+    /// older version of the same path goes at once.
+    pub fn insert(&mut self, key: ImageKey, texture: T) {
+        self.entries.retain(|(k, _)| k.path != key.path);
+        if self.entries.len() >= Self::KEEP {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, texture));
+    }
+
+    /// Drop every image but `paths` (the new config's): a texture a reload
+    /// stopped using would stay on the GPU.
+    pub fn retain_paths(&mut self, paths: &[&str]) {
+        self.entries
+            .retain(|(k, _)| paths.contains(&k.path.as_str()));
+    }
+}
+
+/// The image files a background config draws.
+pub fn image_paths(kind: &syndr::config::BackgroundKind) -> Vec<&str> {
+    use syndr::config::BackgroundKind as K;
+    match kind {
+        K::Shader {
+            texture: Some(t), ..
+        } => vec![t.as_str()],
+        K::Tile(p) | K::Wallpaper(p) => vec![p.as_str()],
+        K::Shader { texture: None, .. } | K::None | K::Default => Vec::new(),
+    }
+}
+
+/// The image at `path` on the GPU, from the cache or decoded once now.
+pub fn cached_image_texture(
+    cache: &mut ImageTextures,
     renderer: &mut GlesRenderer,
     path: &str,
-) -> Result<(GlesTexture, i32, i32, bool), String> {
+) -> Result<ImageTexture, String> {
+    let key = ImageKey::of(path);
+    if let Some(hit) = cache.get(&key) {
+        return Ok(hit);
+    }
+    let loaded = load_image_to_texture(renderer, path);
+    // the decode's buffers are freed but glibc keeps them in the heap: a
+    // large wallpaper left syndr's RSS hundreds of MB above its working set
+    crate::trim_heap();
+    let texture = loaded?;
+    cache.insert(key, texture.clone());
+    Ok(texture)
+}
+
+/// Returns `(texture, width, height, has_transparency)`. `has_transparency`
+/// drops the opaque fast path so sub-255-alpha pixels blend over the layer below.
+fn load_image_to_texture(renderer: &mut GlesRenderer, path: &str) -> Result<ImageTexture, String> {
     use smithay::backend::renderer::ImportMem;
     use smithay::utils::Buffer;
 
@@ -1334,5 +1433,44 @@ mod tests {
         let src = wallpaper_cover_src(1234, 5678, out(1920, 1080));
         let sampled_aspect = src.size.w / src.size.h;
         assert!((sampled_aspect - 1920.0 / 1080.0).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod image_texture_tests {
+    use super::{ImageKey, ImageTextures};
+
+    fn key(path: &str, len: u64) -> ImageKey {
+        ImageKey {
+            path: path.into(),
+            len,
+            modified: None,
+        }
+    }
+
+    #[test]
+    fn every_output_shares_one_decode_and_a_rewritten_file_is_decoded_again() {
+        let mut c: ImageTextures<u32> = ImageTextures::default();
+        c.insert(key("/wall.png", 10), 1);
+        assert_eq!(
+            c.get(&key("/wall.png", 10)),
+            Some(1),
+            "a second output hits"
+        );
+        assert_eq!(c.get(&key("/wall.png", 11)), None, "rewritten in place");
+        c.insert(key("/wall.png", 11), 2);
+        assert_eq!(
+            c.get(&key("/wall.png", 10)),
+            None,
+            "the old version is gone"
+        );
+        c.insert(key("/tex.png", 1), 3);
+        c.insert(key("/next.png", 1), 4);
+        assert_eq!(c.get(&key("/wall.png", 11)), None, "at most KEEP images");
+        assert_eq!(c.get(&key("/tex.png", 1)), Some(3));
+        assert_eq!(c.get(&key("/next.png", 1)), Some(4));
+        c.retain_paths(&["/next.png"]);
+        assert_eq!(c.get(&key("/tex.png", 1)), None, "a reload dropped it");
+        assert_eq!(c.get(&key("/next.png", 1)), Some(4));
     }
 }

@@ -83,7 +83,7 @@ impl CaptureBackground {
             BackgroundKind::Shader {
                 path,
                 texture: Some(tex),
-            } => textured_shader_bg(renderer, &path, &tex).unwrap_or(Self::None),
+            } => textured_shader_bg(state, renderer, &path, &tex).unwrap_or(Self::None),
             BackgroundKind::Tile(path) if is_tiff(&path) => {
                 tiff_tile_bg(state, renderer, &path).unwrap_or(Self::None)
             }
@@ -231,7 +231,7 @@ fn shader_bg(state: &crate::state::Syndr) -> CaptureBackground {
 }
 
 fn image_tile_bg(
-    state: &crate::state::Syndr,
+    state: &mut crate::state::Syndr,
     renderer: &mut GlesRenderer,
     path: &str,
 ) -> Option<CaptureBackground> {
@@ -240,7 +240,7 @@ fn image_tile_bg(
     } else {
         state.render.tile_shader.clone()?
     };
-    let (texture, w, h) = load_texture(renderer, path)?;
+    let (texture, w, h) = load_texture(state, renderer, path)?;
     Some(CaptureBackground::Tile {
         shader,
         texture,
@@ -251,14 +251,14 @@ fn image_tile_bg(
 }
 
 fn wallpaper_bg(
-    state: &crate::state::Syndr,
+    state: &mut crate::state::Syndr,
     renderer: &mut GlesRenderer,
     path: &str,
     region: Rectangle<i32, Logical>,
 ) -> Option<CaptureBackground> {
     let shader = state.render.wallpaper_shader.clone()?;
     let dest = wallpaper_dest(state, region)?;
-    let (texture, w, h) = load_texture(renderer, path)?;
+    let (texture, w, h) = load_texture(state, renderer, path)?;
     Some(CaptureBackground::Wallpaper {
         shader,
         texture,
@@ -289,13 +289,14 @@ fn wallpaper_dest(
 }
 
 fn textured_shader_bg(
+    state: &mut crate::state::Syndr,
     renderer: &mut GlesRenderer,
     path: &str,
     texture_path: &str,
 ) -> Option<CaptureBackground> {
     let src = std::fs::read_to_string(path).ok()?;
     let shader = super::shaders::compile_textured_bg_shader(renderer, &src).ok()?;
-    let (texture, w, h) = load_texture(renderer, texture_path)?;
+    let (texture, w, h) = load_texture(state, renderer, texture_path)?;
     Some(CaptureBackground::TexturedShader {
         shader,
         texture,
@@ -351,21 +352,15 @@ fn tiff_tile_bg(
     })
 }
 
-fn load_texture(renderer: &mut GlesRenderer, path: &str) -> Option<(GlesTexture, i32, i32)> {
-    use smithay::backend::renderer::ImportMem;
-
-    let img = image::open(path).ok()?.into_rgba8();
-    let (w, h) = img.dimensions();
-    let raw = img.into_raw();
-    let texture = renderer
-        .import_memory(
-            &raw,
-            Fourcc::Abgr8888,
-            Size::<i32, Buffer>::from((w as i32, h as i32)),
-            false,
-        )
-        .ok()?;
-    Some((texture, w as i32, h as i32))
+fn load_texture(
+    state: &mut crate::state::Syndr,
+    renderer: &mut GlesRenderer,
+    path: &str,
+) -> Option<(GlesTexture, i32, i32)> {
+    let (texture, w, h, _) =
+        super::background::cached_image_texture(&mut state.render.image_textures, renderer, path)
+            .ok()?;
+    Some((texture, w, h))
 }
 
 fn is_tiff(path: &str) -> bool {

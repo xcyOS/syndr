@@ -19,7 +19,8 @@ mod tile_worker;
 mod window;
 
 pub use background::{
-    BackgroundElement, init_background, prepare_background_frame, update_background_element,
+    BackgroundElement, ImageTextures, image_paths, init_background, prepare_background_frame,
+    update_background_element,
 };
 pub(crate) use blur::compile_blur_shaders;
 pub use blur::{BlurCache, BlurScratchPool, SharedBlur};

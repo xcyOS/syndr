@@ -89,6 +89,9 @@ pub struct RenderCache {
     pub cached_tile_chunks: HashMap<String, crate::render::BgChunkCache>,
     /// Per-output chunked shader-bake caches (`cache_shader`).
     pub cached_shader_chunks: HashMap<String, crate::render::ShaderChunkCache>,
+    /// Decoded background images on the GPU, shared by every output and by
+    /// canvas screenshots (see [`crate::render::ImageTextures`]).
+    pub image_textures: crate::render::ImageTextures,
 }
 
 impl RenderCache {
@@ -127,6 +130,7 @@ impl RenderCache {
             chunk_bg_shader: None,
             cached_tile_chunks: HashMap::new(),
             cached_shader_chunks: HashMap::new(),
+            image_textures: crate::render::ImageTextures::default(),
         }
     }
 

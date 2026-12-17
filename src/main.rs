@@ -2,6 +2,7 @@ mod backend;
 mod decorations;
 mod grabs;
 mod handlers;
+mod heap;
 mod input;
 mod ipc;
 mod region;
@@ -12,6 +13,8 @@ mod surface_tree;
 #[cfg(test)]
 mod tests;
 mod xwayland;
+
+pub(crate) use heap::trim_heap;
 
 use clap::Parser;
 use state::{ClientState, Syndr};
