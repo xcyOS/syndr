@@ -392,6 +392,7 @@ impl Syndr {
             pending_tap_action: None,
             suppressed_keys: HashSet::new(),
             night_light_shown: HashMap::new(),
+            night_light_timer_armed: false,
             bound_keysym: 0,
             held_buttons: HashSet::new(),
             swallowed_buttons: HashSet::new(),

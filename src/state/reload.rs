@@ -297,6 +297,9 @@ impl Syndr {
             self.clear_error(ErrorSource::Config);
         }
         self.apply_night_light();
+        if self.night_light_tick_needed() {
+            self.arm_night_light_timer(std::time::Duration::from_secs(60));
+        }
         self.mark_all_dirty();
         tracing::info!("Config reloaded");
     }

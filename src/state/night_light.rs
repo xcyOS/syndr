@@ -54,4 +54,36 @@ impl Syndr {
             }
         }
     }
+
+    /// Whether the minute tick has anything to do: the night light is on, or
+    /// a correction it set is still shown and must be lifted.
+    pub fn night_light_tick_needed(&self) -> bool {
+        self.config.night_light.enabled || self.night_light_shown.values().any(Option::is_some)
+    }
+
+    /// Register the minute tick unless it already runs. It drops itself once
+    /// [`Self::night_light_tick_needed`] is false, so a session with the night
+    /// light off has no minute wakeup; a reload that turns it on arms it again.
+    pub fn arm_night_light_timer(&mut self, first: std::time::Duration) {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        if self.night_light_timer_armed {
+            return;
+        }
+        let inserted = self.loop_handle.insert_source(
+            Timer::from_duration(first),
+            |_, _, data: &mut Syndr| {
+                data.apply_night_light();
+                if data.night_light_tick_needed() {
+                    TimeoutAction::ToDuration(std::time::Duration::from_secs(60))
+                } else {
+                    data.night_light_timer_armed = false;
+                    TimeoutAction::Drop
+                }
+            },
+        );
+        match inserted {
+            Ok(_) => self.night_light_timer_armed = true,
+            Err(e) => tracing::warn!("night light timer: {e}"),
+        }
+    }
 }

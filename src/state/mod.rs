@@ -1121,6 +1121,8 @@ pub struct Syndr {
     /// Per output: the night-light temperature syndr last put in its gamma
     /// LUT (`None`: reset to neutral). Absent: never touched, or a client held it.
     pub night_light_shown: HashMap<String, Option<u32>>,
+    /// Whether the minute tick is registered ([`Self::arm_night_light_timer`]).
+    pub night_light_timer_armed: bool,
     /// The keysym of the binding the last intercepted press matched: decides
     /// whether a held spawn repeats ([`Action::repeats_on`]).
     pub bound_keysym: u32,
