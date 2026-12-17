@@ -492,6 +492,42 @@ pub fn spawn_command(cmd: &str, env: &HashMap<String, String>) {
     log_err("spawn command", child.spawn());
 }
 
+/// Where `send` delivers: an absolute path as given, a bare name under
+/// `$XDG_RUNTIME_DIR`.
+pub fn send_target(
+    socket: &str,
+    runtime_dir: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    if socket.starts_with('/') {
+        return Some(socket.into());
+    }
+    runtime_dir.map(|d| std::path::Path::new(d).join(socket))
+}
+
+/// Write `line` to a Unix socket off the event loop: a listener with a full
+/// backlog would block `connect` and so the compositor. The reply is not read;
+/// the line is in the peer's buffer once the write returns.
+pub fn send_line(socket: &str, line: &str) {
+    use std::io::Write;
+    let Some(path) = send_target(socket, std::env::var_os("XDG_RUNTIME_DIR").as_deref()) else {
+        tracing::warn!("send {socket}: XDG_RUNTIME_DIR is not set");
+        return;
+    };
+    let line = format!("{line}\n");
+    let sent = std::thread::Builder::new()
+        .name("send".into())
+        .spawn(move || {
+            let result = std::os::unix::net::UnixStream::connect(&path).and_then(|mut s| {
+                s.set_write_timeout(Some(std::time::Duration::from_secs(1)))?;
+                s.write_all(line.as_bytes())
+            });
+            if let Err(e) = result {
+                tracing::warn!("send {}: {e}", path.display());
+            }
+        });
+    log_err("send thread", sent);
+}
+
 /// Saved viewport state for HomeToggle return, plus the optional fullscreen window to restore.
 #[derive(Clone)]
 pub struct HomeReturn {
@@ -1573,6 +1609,30 @@ impl Syndr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bound_send_delivers_its_line_without_a_process() {
+        use std::io::BufRead;
+        let dir = std::env::temp_dir().join(format!("syndr-send-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shell.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        send_line(path.to_str().unwrap(), "dock 3");
+        let (stream, _) = listener.accept().unwrap();
+        let mut got = String::new();
+        std::io::BufReader::new(stream).read_line(&mut got).unwrap();
+        assert_eq!(got, "dock 3\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let run = std::ffi::OsStr::new("/run/user/1000");
+        assert_eq!(
+            send_target("yarrod.sock", Some(run)),
+            Some("/run/user/1000/yarrod.sock".into())
+        );
+        assert_eq!(send_target("/tmp/x.sock", None), Some("/tmp/x.sock".into()));
+        assert_eq!(send_target("yarrod.sock", None), None);
+    }
 
     #[test]
     fn output_state_relock_panics_instead_of_deadlocking() {

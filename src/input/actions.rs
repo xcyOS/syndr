@@ -207,6 +207,7 @@ impl Syndr {
                 tracing::info!("Spawning (no cursor): {cmd}");
                 crate::state::spawn_command(cmd, &self.config.child_env);
             }
+            Action::Send { socket, line } => crate::state::send_line(socket, line),
             Action::CloseWindow => match self.focused_element() {
                 // A focused stand-in has no client to close — the close binding
                 // dismisses it instead.

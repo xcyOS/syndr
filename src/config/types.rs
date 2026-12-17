@@ -66,6 +66,13 @@ pub enum Action {
     ExecTerminal,
     ExecLauncher,
     Spawn(String),
+    /// Write one line to a Unix socket: `socket` is a path, or a name under
+    /// `$XDG_RUNTIME_DIR`. A shell bound on many keys then costs no `sh` and
+    /// no client process per press.
+    Send {
+        socket: String,
+        line: String,
+    },
     CloseWindow,
     SuspendWindow,
     NudgeWindow(Direction),
@@ -133,6 +140,7 @@ impl Action {
                 | Action::PanViewport(_)
                 | Action::CycleWindows { .. }
                 | Action::Spawn(_)
+                | Action::Send { .. }
         )
     }
 
@@ -142,7 +150,7 @@ impl Action {
     /// brightness, …), which are held to change a level, repeat a spawn.
     pub fn repeats_on(&self, keysym: u32) -> bool {
         match self {
-            Action::Spawn(_) => is_xf86_keysym(keysym),
+            Action::Spawn(_) | Action::Send { .. } => is_xf86_keysym(keysym),
             _ => self.is_repeatable(),
         }
     }
@@ -154,6 +162,7 @@ impl Action {
             self,
             Action::ToggleFullscreen
                 | Action::Spawn(_)
+                | Action::Send { .. }
                 | Action::ReloadConfig
                 | Action::SwitchLayout(_)
                 | Action::ToggleCursorPan

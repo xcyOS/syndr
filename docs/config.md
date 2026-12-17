@@ -829,6 +829,7 @@ Actions:
 - `exec-terminal` — launch $TERMINAL, else the first terminal found
 - `exec-launcher` — launch $LAUNCHER, else the first launcher found
 - `spawn <cmd>` — run a command (no loading cursor; keeps fullscreen)
+- `send <socket> <line>` — write one line to a Unix socket (a name under $XDG_RUNTIME_DIR, or a path); no process per press
 - `close-window` — close the focused window
 - `suspend-window` — close the focused window, leaving a suspended stand-in (needs a .desktop entry or a relaunch command); on a stand-in, dismiss it
 - `nudge-window <dir>` — move the focused window by nudge_step screen px
