@@ -924,6 +924,175 @@ pub(crate) fn compile_blur_shaders(
     }
 }
 
+/// The Kawase passes as plain GL programs. Every pass through the renderer's
+/// own `render`/`finish` ends in an EGL fence and a `glFlush`, one GPU job per
+/// pass: 2 × `blur_radius` jobs per frosted window per re-blur, ~28 jobs a
+/// frame while panning on the first real install. Drawn from one GL context
+/// call, the whole chain is a single submission. (niri draws its blur the same
+/// way, `render_helpers/blur.rs`.)
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KawaseProgram {
+    down: KawasePass,
+    up: KawasePass,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KawasePass {
+    program: smithay::backend::renderer::gles::ffi::types::GLuint,
+    tex: i32,
+    halfpixel: i32,
+    offset: i32,
+    src_scale: i32,
+    vert: i32,
+}
+
+/// Maps the whole destination viewport onto the `src_scale` corner of the
+/// source texture: the same rect-to-rect draw the renderer path makes, with
+/// no flip (a texture target's projection in smithay doesn't flip either).
+const KAWASE_VERT: &str = "
+precision highp float;
+attribute vec2 vert;
+uniform vec2 u_src_scale;
+varying vec2 v_coords;
+void main() {
+    v_coords = vert * u_src_scale;
+    gl_Position = vec4(vert * 2.0 - 1.0, 0.0, 1.0);
+}
+";
+
+pub(crate) fn compile_kawase_program(renderer: &mut GlesRenderer) -> Option<KawaseProgram> {
+    use smithay::backend::renderer::gles::link_program;
+    let pass = |gl: &smithay::backend::renderer::gles::ffi::Gles2, src: &str| unsafe {
+        let program = link_program(gl, KAWASE_VERT, &src.replace("//_DEFINES_", "")).ok()?;
+        let at = |name: &std::ffi::CStr| gl.GetUniformLocation(program, name.as_ptr());
+        Some(KawasePass {
+            program,
+            tex: at(c"tex"),
+            halfpixel: at(c"u_halfpixel"),
+            offset: at(c"u_offset"),
+            src_scale: at(c"u_src_scale"),
+            vert: gl.GetAttribLocation(program, c"vert".as_ptr()),
+        })
+    };
+    let compiled = renderer.with_context(|gl| {
+        Some(KawaseProgram {
+            down: pass(gl, BLUR_DOWN_SRC)?,
+            up: pass(gl, BLUR_UP_SRC)?,
+        })
+    });
+    match compiled {
+        Ok(Some(program)) => Some(program),
+        other => {
+            tracing::warn!("Kawase passes fall back to one GPU job per pass: {other:?}");
+            None
+        }
+    }
+}
+
+/// The mip a Kawase pass reads (`src`) and writes (`dst`), as shifts of the
+/// allocation, its half-pixel and its tap offset. Shared by both draw paths.
+fn kawase_step(
+    alloc: Size<i32, smithay::utils::Buffer>,
+    offset: f32,
+    i: usize,
+    passes: usize,
+    downscale: bool,
+) -> ((i32, i32), (i32, i32), [f32; 2], f32) {
+    let (src_shift, dst_shift) = if downscale {
+        (i, i + 1)
+    } else {
+        (passes - i, passes - i - 1)
+    };
+    let src = ((alloc.w >> src_shift).max(1), (alloc.h >> src_shift).max(1));
+    let dst = ((alloc.w >> dst_shift).max(1), (alloc.h >> dst_shift).max(1));
+    // Standard Kawase: the tap distance is a UV offset, and UV is normalized
+    // over the whole texture, so one texel of this mip is `1 / (alloc >> shift)`.
+    let half_pixel = if downscale {
+        [1.0 / src.0 as f32, 1.0 / src.1 as f32]
+    } else {
+        [0.5 / src.0 as f32, 0.5 / src.1 as f32]
+    };
+    (src, dst, half_pixel, offset / (1 << src_shift) as f32)
+}
+
+/// Every pass of [`render_blur`] in one GL call: one submission, no fence.
+fn render_blur_raw(
+    renderer: &mut GlesRenderer,
+    program: &KawaseProgram,
+    tex_a: &mut GlesTexture,
+    tex_b: &mut GlesTexture,
+    offset: f32,
+    passes: usize,
+) -> Result<(), GlesError> {
+    use smithay::backend::renderer::Texture;
+    use smithay::backend::renderer::gles::ffi;
+
+    let alloc = tex_a.size();
+    let (a, b) = (tex_a.tex_id(), tex_b.tex_id());
+    let ok = renderer.with_context(|gl| unsafe {
+        while gl.GetError() != ffi::NO_ERROR {}
+        gl.Disable(ffi::BLEND);
+        gl.Disable(ffi::SCISSOR_TEST);
+        gl.ActiveTexture(ffi::TEXTURE0);
+        gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+        let mut fbo = 0;
+        gl.GenFramebuffers(1, &mut fbo);
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+        let quad: [f32; 12] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0];
+        // `a` holds the source; each pass writes the other and they swap, so
+        // after 2 × passes (even) swaps the result is back in `a`.
+        let (mut src_tex, mut dst_tex) = (a, b);
+        for downscale in [true, false] {
+            let pass = if downscale { program.down } else { program.up };
+            gl.UseProgram(pass.program);
+            gl.Uniform1i(pass.tex, 0);
+            gl.EnableVertexAttribArray(pass.vert as u32);
+            gl.VertexAttribPointer(
+                pass.vert as u32,
+                2,
+                ffi::FLOAT,
+                ffi::FALSE,
+                0,
+                quad.as_ptr().cast(),
+            );
+            for i in 0..passes {
+                let (src, dst, half_pixel, pass_offset) =
+                    kawase_step(alloc, offset, i, passes, downscale);
+                gl.FramebufferTexture2D(
+                    ffi::FRAMEBUFFER,
+                    ffi::COLOR_ATTACHMENT0,
+                    ffi::TEXTURE_2D,
+                    dst_tex,
+                    0,
+                );
+                gl.Viewport(0, 0, dst.0, dst.1);
+                gl.BindTexture(ffi::TEXTURE_2D, src_tex);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+                gl.Uniform2f(pass.halfpixel, half_pixel[0], half_pixel[1]);
+                gl.Uniform1f(pass.offset, pass_offset);
+                gl.Uniform2f(
+                    pass.src_scale,
+                    src.0 as f32 / alloc.w as f32,
+                    src.1 as f32 / alloc.h as f32,
+                );
+                gl.DrawArrays(ffi::TRIANGLES, 0, 6);
+                std::mem::swap(&mut src_tex, &mut dst_tex);
+            }
+            gl.DisableVertexAttribArray(pass.vert as u32);
+        }
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+        gl.DeleteFramebuffers(1, &fbo);
+        gl.GetError() == ffi::NO_ERROR
+    })?;
+    if ok {
+        Ok(())
+    } else {
+        Err(GlesError::FramebufferBindingError)
+    }
+}
+
 /// Run dual Kawase blur passes (downscale then upscale) between two textures.
 /// After completion, `tex_a` contains the blurred result.
 ///
@@ -932,8 +1101,10 @@ pub(crate) fn compile_blur_shaders(
 /// instead leaves the remainder as `create_buffer` handed it over — undefined —
 /// and the taps at the sub-rect's edge read straight into it, because the
 /// mirror wrap reflects about the allocation edge and not the sub-rect's.
-fn render_blur(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_blur(
     renderer: &mut GlesRenderer,
+    kawase: Option<&KawaseProgram>,
     down_shader: &GlesTexProgram,
     up_shader: &GlesTexProgram,
     tex_a: &mut GlesTexture,
@@ -943,6 +1114,9 @@ fn render_blur(
 ) -> Result<(), GlesError> {
     use smithay::backend::renderer::Texture;
 
+    if let Some(program) = kawase {
+        return render_blur_raw(renderer, program, tex_a, tex_b, offset, passes);
+    }
     let alloc = tex_a.size();
 
     for i in 0..passes {
@@ -986,25 +1160,8 @@ fn blur_pass(
 ) -> Result<(), GlesError> {
     use smithay::backend::renderer::{Bind, Color32F, Frame, Renderer};
 
-    let (src_shift, dst_shift) = if downscale {
-        (i, i + 1)
-    } else {
-        (passes - i, passes - i - 1)
-    };
-
-    let src_w = (alloc.w >> src_shift).max(1);
-    let src_h = (alloc.h >> src_shift).max(1);
-    let dst_w = (alloc.w >> dst_shift).max(1);
-    let dst_h = (alloc.h >> dst_shift).max(1);
-
-    // Standard Kawase: the tap distance is a UV offset, and UV is normalized
-    // over the whole texture, so one texel of this mip is `1 / (alloc >> shift)`.
-    let half_pixel = if downscale {
-        [1.0 / src_w as f32, 1.0 / src_h as f32]
-    } else {
-        [0.5 / src_w as f32, 0.5 / src_h as f32]
-    };
-    let pass_offset = offset / (1 << src_shift) as f32;
+    let ((src_w, src_h), (dst_w, dst_h), half_pixel, pass_offset) =
+        kawase_step(alloc, offset, i, passes, downscale);
 
     let dst_phys: Size<i32, Physical> = (dst_w, dst_h).into();
     let src_buf: Rectangle<f64, smithay::utils::Buffer> =
@@ -1125,6 +1282,7 @@ pub(crate) fn process_blur_requests(
 
     let down_shader = state.render.blur_down_shader.clone().unwrap();
     let up_shader = state.render.blur_up_shader.clone().unwrap();
+    let kawase = state.render.blur_kawase;
     let blur_passes = state.config.effects.blur_radius as usize;
     // Shared by the taps and the pad, so the two cannot disagree on the scale.
     let blur_offset = state.config.effects.blur_strength as f32 * output_scale as f32;
@@ -1319,6 +1477,7 @@ pub(crate) fn process_blur_requests(
                     let blurred = rendered
                         && render_blur(
                             renderer,
+                            kawase.as_ref(),
                             &down_shader,
                             &up_shader,
                             tex_a,
@@ -1743,6 +1902,7 @@ pub(crate) fn process_blur_requests(
         // Run Kawase blur passes on the padded crop
         if render_blur(
             renderer,
+            kawase.as_ref(),
             &down_shader,
             &up_shader,
             pad_a,

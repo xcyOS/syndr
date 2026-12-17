@@ -35,6 +35,9 @@ pub struct RenderCache {
     /// pushes, and keeps a frame coming until the reading has settled to zero.
     pub background_uses_velocity: bool,
     pub blur_down_shader: Option<GlesTexProgram>,
+    /// The Kawase passes drawn in one GL call; `None` falls back to the
+    /// renderer path (one GPU job per pass).
+    pub blur_kawase: Option<crate::render::KawaseProgram>,
     pub blur_up_shader: Option<GlesTexProgram>,
     pub blur_mask_shader: Option<GlesTexProgram>,
     /// Keyed by `(output name, surface id)`: a window visible on two outputs needs
@@ -115,6 +118,7 @@ impl RenderCache {
             background_uses_zoom: false,
             background_uses_velocity: false,
             blur_down_shader: None,
+            blur_kawase: None,
             blur_up_shader: None,
             blur_mask_shader: None,
             blur_cache: HashMap::new(),
@@ -154,6 +158,7 @@ impl RenderCache {
         self.blur_down_shader = blur_down;
         self.blur_up_shader = blur_up;
         self.blur_mask_shader = blur_mask;
+        self.blur_kawase = crate::render::compile_kawase_program(renderer);
         // The blur's wrap mode is a property of the GL context, and this is a
         // new one.
         self.blur_wrap_mode = None;
