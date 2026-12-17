@@ -220,12 +220,17 @@ pub(crate) fn render_if_needed(data: &mut Syndr) {
         // tick: no event fires on an idle desktop, and without this the
         // animation would only advance alongside other redraws (stutter).
         let fps = data.config.background.animate_fps;
-        let eligible: Vec<String> = data.background_render_eligible_output_names().collect();
-        if data.render.background_is_animated
+        // Collected only once a tick could be armed: this branch runs on every
+        // idle wakeup, and a static background needs no names.
+        let eligible: Vec<String> = if data.render.background_is_animated
             && fps > 0
             && !data.render.background_tick_armed
-            && !eligible.is_empty()
         {
+            data.background_render_eligible_output_names().collect()
+        } else {
+            Vec::new()
+        };
+        if !eligible.is_empty() {
             let interval = Duration::from_secs_f64(1.0 / fps as f64);
             // Wake for the soonest-due eligible output; stamps are per-output.
             // The stamp of an output that stopped rendering its background —
