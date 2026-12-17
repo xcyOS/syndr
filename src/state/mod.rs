@@ -1406,6 +1406,9 @@ pub struct ClientState {
     /// True for clients connected via a security-context listener; denied
     /// privileged protocols (screencopy, foreign-toplevel, virtual keyboard).
     pub is_restricted: bool,
+    /// The connection's peer PID, read once: `SO_PEERCRED` is a syscall, and
+    /// the state stream asks for every window's PID on every rendered frame.
+    pub pid: std::sync::OnceLock<Option<u32>>,
 }
 
 impl ClientData for ClientState {

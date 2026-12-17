@@ -199,11 +199,15 @@ impl Syndr {
         surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     ) -> Option<u32> {
         use smithay::reexports::wayland_server::Resource;
-        let credentials = surface
-            .client()?
-            .get_credentials(&self.display_handle)
-            .ok()?;
-        u32::try_from(credentials.pid).ok()
+        let client = surface.client()?;
+        let read = || {
+            let credentials = client.get_credentials(&self.display_handle).ok()?;
+            u32::try_from(credentials.pid).ok()
+        };
+        match client.get_data::<crate::state::ClientState>() {
+            Some(data) => *data.pid.get_or_init(read),
+            None => read(),
+        }
     }
 
     /// The canvas window inventory in the shared [`WindowInfo`] shape (the

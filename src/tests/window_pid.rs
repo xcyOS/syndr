@@ -47,3 +47,25 @@ fn canvas_pinned_and_fullscreen_entries_carry_the_client_pid() {
 
     f.state().exit_fullscreen_on(&output);
 }
+
+/// The state stream asks for every window's PID on every rendered frame; the
+/// connection's PID is read once (`SO_PEERCRED` was 632 syscalls/s on cx) and
+/// kept in its client data.
+#[test]
+fn the_client_pid_is_read_once_and_kept() {
+    use smithay::reexports::wayland_server::Resource;
+    use smithay::wayland::seat::WaylandFocus;
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    map_window(&mut f, id, "kept", (400, 300));
+    let window = window_by_app_id(&mut f, "kept").unwrap();
+    let surface = window.wl_surface().unwrap().into_owned();
+    let client = surface.client().unwrap();
+    let data = client.get_data::<crate::state::ClientState>().unwrap();
+    assert!(data.pid.get().is_none(), "nothing read before it is asked");
+    let first = f.state().client_pid(&surface);
+    assert_eq!(first, Some(std::process::id()));
+    assert_eq!(data.pid.get(), Some(&first), "kept after the first read");
+    assert_eq!(f.state().client_pid(&surface), first);
+}
